@@ -169,4 +169,5 @@ build_and_test:
 	# and set the environment variables to use subfolders as cache directories
 	python -m planzero registry_computation --model=Static_Normals_2024_12_31
 	python -m planzero registry_computation --model=ScalingSiteInference
+	python -m planzero registry_computation --model=LinearTrend_2024_12_31
 	pytest -W error --maxfail=10 -m "not slow" .

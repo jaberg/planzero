@@ -180,7 +180,16 @@ class NIR2025_ScenarioModel(NIR_ScenarioModel):
                     self.add_element(elem, mcmc_group=str((sector.value, ghg.value)))
         self.add_emissions_sums(fit_to_data=False)
 
-    def _add_Sector_GHG_Observation(self, sector, ghg, mcmc_group, fit_to_data:bool, nir_elem):
+    def _add_Sector_GHG_Observation(
+            self,
+            sector,
+            ghg,
+            mcmc_group,
+            fit_to_data:bool,
+            nir_elem,
+            contributor_elem=None,
+            ):
+        assert not fit_to_data
         sgo = Bypass_Sector_GHG_Observation(
                 sector=sector,
                 ghg=ghg,

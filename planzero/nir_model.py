@@ -159,8 +159,8 @@ class Sector_GHG_Observation(ModelElement):
 
         n_regions = 13
         obs_weight = jnp.ones((ws.n_years,) + ws.mcmc_broadcast_shape)
-        loc_sum = jnp.ones(())
-        ssq_sum = jnp.ones(())
+        loc_sum = jnp.zeros(())
+        ssq_sum = jnp.zeros(())
         for ii, (pt, keys) in enumerate(self.ktCO2e_pt_contributors.items()):
 
             if self.fit_to_data and ws.phase == Phase.Prior:

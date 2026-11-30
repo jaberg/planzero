@@ -1,3 +1,5 @@
+import datetime
+
 import jax.numpy as jnp
 import numpy as np
 import numpyro
@@ -10,13 +12,17 @@ from .nir2025 import (
     idx_of_sector,
     ktCO2e_dense_w_nan,
     ktCO2e_numpyro_dist_pt_ca_years,
+    near_zero_sector_ghgs,
 )
 from .nir_model import (
     NIR_ModelElement,
+    NIR_ScenarioModel,
 )
 from .scenario_model import (
     AnnualKey,
     GeneralKey,
+    MCMC_Arguments,
+    NUTS_Arguments,
     Phase,
     Workspace,
     access_annual,
@@ -38,7 +44,7 @@ def _distribution_moments(distribution):
     raise NotImplementedError(type(distribution))
 
 
-class AR2_ModelElement(NIR_ModelElement):
+class LinearTrend_ModelElement(NIR_ModelElement):
     sector: IPCC_Sector
     ghg: GHG
     _ktCO2e_ca_key: AnnualKey
@@ -60,7 +66,7 @@ class AR2_ModelElement(NIR_ModelElement):
 
     @classmethod
     def element_identifier(cls, sector, ghg):
-        return f'AR2_ModelElement_{sector.value}_{ghg.value}'
+        return f'LinearTrend_ModelElement_{sector.value}_{ghg.value}'
 
     @property
     def identifier(self):
@@ -387,3 +393,51 @@ class AR2_ModelElement(NIR_ModelElement):
         rval = {}
         rval[self.sector, self.ghg] = self.ktCO2e_pt_keys
         return rval
+
+
+class LinearTrend_ScenarioModel(NIR_ScenarioModel):
+
+    def __init__(self,
+                 data_cutoff:datetime.date,
+                 last_forecast_year=2050,
+                 sectors:type[IPCC_Sector]|list[IPCC_Sector]=IPCC_Sector,
+                 ):
+        """
+        sectors: default to all sectors (site models require all sectors), but subsets can be used in testing
+        """
+        super().__init__(
+                last_forecast_year=last_forecast_year,
+                data_cutoff=data_cutoff,
+                num_warmup=500,
+                num_samples=500,
+                expect_all_sectors=(sectors==IPCC_Sector),
+                )
+
+        # num samples can be larger if scenario_model/computation.py
+        # can free some memory as it goes... as of writing, it does not.
+        for sector in IPCC_Sector:
+            for ghg in GHG:
+                if (sector, ghg) not in near_zero_sector_ghgs():
+                    if isinstance(sectors, list) and sector not in sectors:
+                        pass
+                    else:
+                        mcmc_group = f'{sector.value}_{ghg.value}'
+                        snorm_elem = LinearTrend_ModelElement(
+                                    sector=sector,
+                                    ghg=ghg)
+                        self.add_element(snorm_elem, mcmc_group=mcmc_group)
+                        self.mv.forgettable_dist_keys.update(
+                                snorm_elem.ktCO2e_pt_keys.values())
+                        self.mv.forgettable_dist_keys.add(
+                                snorm_elem.ktCO2e_ca_key)
+
+                        if (sector == IPCC_Sector.Transport__Road__Light_Duty_Gasoline_Trucks
+                            and ghg == GHG.CO2):
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=self.MCMC_args.num_warmup,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments(
+                                        target_accept_prob=0.995))
+
+        self.add_emissions_sums()
+        self.add_element_prenir_2025_m04()

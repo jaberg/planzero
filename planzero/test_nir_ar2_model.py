@@ -2,7 +2,7 @@ import datetime
 
 from .enums import GHG, IPCC_Sector
 from .nir_ar2_model import (
-    AR2_ModelElement,
+    LinearTrend_ModelElement,
 )
 from .nir_model import NIR_ScenarioModel
 from .scenario_model import compute_model
@@ -22,7 +22,7 @@ def test_smoke_sector_ghg(
             num_samples=num_samples,
             expect_all_sectors=False)
 
-    snorm_elem = AR2_ModelElement(
+    snorm_elem = LinearTrend_ModelElement(
                 sector=sector,
                 ghg=ghg)
     model.add_element(snorm_elem)
