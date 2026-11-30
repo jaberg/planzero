@@ -74,8 +74,9 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 
     @property
     def version_id(self):
-        # v2: latent omega states are marginalized with a joint Kalman filter.
-        return (2,)
+        # v3: heuristically filled provincial targets are excluded from the
+        # Kalman likelihood via an observed-data mask.
+        return (3,)
 
     @property
     def provides_own_likelihood(self) -> bool:
@@ -192,8 +193,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         else:
             return self._default_empirical_prior(ws)
 
-    def _target_moments(self, ws):
-        """Moment-match the NIR reference distributions for the Kalman model."""
+    def _target_moments(self, ws, masks):
+        """Moment-match the reference distributions and align the data mask."""
         ca_dist = ws.dist.general[self.cond_ca_key]
         ca_mean, ca_var = _distribution_moments(ca_dist)
 
@@ -214,31 +215,48 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         assert pt_mean.shape == (34, n_regions), pt_mean.shape
         assert pt_var.shape == (34, n_regions), pt_var.shape
 
+        ca_observed = jnp.asarray(masks['ca'], dtype=bool)
+        pt_observed = jnp.stack(
+                [jnp.asarray(masks['pt'][pt], dtype=bool)
+                 for pt in PT if pt != PT.XX],
+                axis=1)
+        assert ca_observed.shape == (34,), ca_observed.shape
+        assert pt_observed.shape == (34, n_regions), pt_observed.shape
+
         # Posterior runs cover forecast years beyond the reference period.
-        # Pad with extremely diffuse pseudo-observations so the Kalman filter
-        # simply propagates the state through those years.
+        # Those years are not observed at all; the Kalman filter should simply
+        # propagate the state through them.
         n_years = ws.n_years
         if n_years < ca_mean.shape[0]:
             ca_mean = ca_mean[:n_years]
             ca_var = ca_var[:n_years]
             pt_mean = pt_mean[:n_years]
             pt_var = pt_var[:n_years]
+            ca_observed = ca_observed[:n_years]
+            pt_observed = pt_observed[:n_years]
         elif n_years > ca_mean.shape[0]:
             extra_years = n_years - ca_mean.shape[0]
             ca_mean = jnp.concatenate([
                     ca_mean, jnp.zeros((extra_years,))])
             ca_var = jnp.concatenate([
-                    ca_var, jnp.full((extra_years,), 1e12)])
+                    ca_var, jnp.zeros((extra_years,))])
             pt_mean = jnp.concatenate([
                     pt_mean, jnp.zeros((extra_years, n_regions))])
             pt_var = jnp.concatenate([
-                    pt_var, jnp.full((extra_years, n_regions), 1e12)])
+                    pt_var, jnp.zeros((extra_years, n_regions))])
+            ca_observed = jnp.concatenate([
+                    ca_observed, jnp.zeros((extra_years,), dtype=bool)])
+            pt_observed = jnp.concatenate([
+                    pt_observed,
+                    jnp.zeros((extra_years, n_regions), dtype=bool)])
 
-        return ca_mean, ca_var, pt_mean, pt_var
+        return (ca_mean, ca_var, pt_mean, pt_var,
+                ca_observed, pt_observed)
 
-    def _run_kalman(self, ws):
+    def _run_kalman(self, ws, masks):
         pt_loc, pt_scale, pt_floor = self._empirical_prior(ws)
-        ca_mean, ca_var, pt_mean, pt_var = self._target_moments(ws)
+        (ca_mean, ca_var, pt_mean, pt_var,
+         ca_observed, pt_observed) = self._target_moments(ws, masks)
         n_target_years = 34
 
         if ws.phase == Phase.Prior:
@@ -291,6 +309,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
                 target_ca_mean=ca_mean,
                 target_ca_var=ca_var,
                 ca_obs_weight=n_regions,
+                pt_obs_mask=pt_observed,
+                ca_obs_mask=ca_observed,
                 )
 
         if ws.phase == Phase.Prior:
@@ -341,15 +361,17 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         ws.dist.general['sigma_proc_init_raw'] = dist.HalfNormal().expand_by((n_regions,))
         ws.val.general['sigma_proc_init'] = ws.val.general['sigma_proc_init_raw']
 
+        target_masks = {}
         ca_dist, pt_dists_by_pt = ktCO2e_numpyro_dist_pt_ca_years(
                 self.sector, self.ghg,
                 year_0=ws.year_0,
-                n_years=34)
+                n_years=34,
+                masks=target_masks)
         ws.dist.general[self.cond_ca_key] = ca_dist
         for pt, key in self.cond_pt_keys.items():
             ws.dist.general[key] = pt_dists_by_pt[pt]
 
-        process_loc, process_scale = self._run_kalman(ws)
+        process_loc, process_scale = self._run_kalman(ws, target_masks)
         ws.val.annual['process_loc'] = process_loc
         ws.val.annual['process_scale'] = process_scale
 

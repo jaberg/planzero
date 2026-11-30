@@ -369,6 +369,7 @@ def ktCO2e_numpyro_dist_pt_ca_years(
         ghg:GHG,
         year_0:int,
         n_years:int,
+        masks:dict | None = None,
         ) -> tuple[SymmetricBlendedLogNormal, dict[PT, SymmetricBlendedLogNormal]]:
     """Vectorized version of ktCO2e_numpyro_dist_pt_ca.
 
@@ -379,6 +380,19 @@ def ktCO2e_numpyro_dist_pt_ca_years(
     The returned distributions differ from the single-year version in case 1:
     instead of unit Normals, the positive near-zero SymmetricBlendedLogNormal
     is used.
+
+    If ``masks`` is provided it is populated with the observed-data masks:
+
+    ``masks['ca']``
+        Boolean array of shape ``(n_years,)``.
+    ``masks['pt']``
+        Dictionary keyed by :class:`PT`, each value a boolean array of shape
+        ``(n_years,)``.
+
+    ``True`` marks a real observation.  ``False`` marks an entry that was
+    filled in by the missing-data heuristics below; a downstream likelihood
+    such as the Kalman filter must ignore those entries rather than treating
+    the heuristic value as data.
     """
     years = np.arange(year_0, year_0 + n_years)
     arr_pt, arr_ca = ktCO2e_dense_w_nan()
@@ -393,6 +407,13 @@ def ktCO2e_numpyro_dist_pt_ca_years(
     real_pts = [pt for pt in PT if pt != PT.XX]
     real_pt_idx = np.asarray([idx_of_pt[pt] for pt in real_pts])  # (13,)
     ktco2e_pt = arr_pt[sr, gh, real_pt_idx[:, None], yr_ii[None, :]]  # (13, n_years)
+
+    if masks is not None:
+        masks['ca'] = np.isfinite(ktco2e_ca)
+        masks['pt'] = {
+            pt: np.isfinite(ktco2e_pt[pp])
+            for pp, pt in enumerate(real_pts)
+            }
 
     pc_unc_2023 = uncertainty_percent_by_IPCC_Sector_GHG_2023().get(
         (sector, ghg), 100.0)
@@ -652,16 +673,6 @@ class NIR2025(DynamicElement):
                 ipcc_sector=sector,
                 ghg=ghg)
 
-
-# TODO: DELETE
-def NIR2025_EmissionsResults():
-    state = State(
-        name=f'foo',
-        t_start=1990 * u.years)
-    state.add_project(NIR2025())
-    state.run_until(2024 * u.years)
-    rval = state.compute_annual_emissions()
-    return rval
 
 
 def uncertainty_percent_by_IPCC_Sector_GHG_2023():

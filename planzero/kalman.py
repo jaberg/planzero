@@ -15,27 +15,38 @@ import jax
 import jax.numpy as jnp
 
 
-def _filter_one(A, Q, H, c, y, R, x0, P0):
+def _filter_one(A, Q, H, c, y, R, x0, P0, obs_mask):
     """Filter and smooth one parameter draw.
 
     ``y`` and ``R`` have shape ``(n_years, n_obs)``.  ``R`` is the diagonal
     measurement covariance, one variance per observation and year.
+    ``obs_mask`` has shape ``(n_years, n_obs)`` and is ``True`` where an
+    observation was actually measured.  A ``False`` entry is skipped exactly
+    as if that measurement did not exist: its row of ``H``, its intercept and
+    its innovation are zeroed, and its measurement variance is replaced by a
+    unit placeholder.  This leaves the log-determinant and the update of the
+    remaining observations unchanged.
     """
     n_years = y.shape[0]
-    n_obs = y.shape[1]
     n_states = A.shape[0]
 
-    def step(carry, yt):
+    def step(carry, inputs):
         x, P, loglik = carry
+        y_t, r_t, mask_t = inputs
 
         x_pred = A @ x
         P_pred = A @ P @ A.T + Q
 
-        S = H @ P_pred @ H.T + jnp.diag(yt[1])
-        innovation = yt[0] - H @ x_pred - c
+        H_t = jnp.where(mask_t[:, None], H, 0.0)
+        c_t = jnp.where(mask_t, c, 0.0)
+        y_t = jnp.where(mask_t, y_t, 0.0)
+        R_t = jnp.where(mask_t, r_t, 1.0)
+
+        S = H_t @ P_pred @ H_t.T + jnp.diag(R_t)
+        innovation = y_t - H_t @ x_pred - c_t
 
         solved = jnp.linalg.solve(S, innovation)
-        PHt = P_pred @ H.T
+        PHt = P_pred @ H_t.T
 
         x_next = x_pred + PHt @ solved
         P_next = P_pred - PHt @ jnp.linalg.solve(S, PHt.T)
@@ -44,13 +55,15 @@ def _filter_one(A, Q, H, c, y, R, x0, P0):
         sign, logdet = jnp.linalg.slogdet(S)
         del sign
         loglik_t = -0.5 * (
-                n_obs * jnp.log(2.0 * jnp.pi) + logdet + innovation @ solved)
+                jnp.sum(mask_t) * jnp.log(2.0 * jnp.pi)
+                + logdet
+                + innovation @ solved)
 
         return (x_next, P_next, loglik + loglik_t), (
                 x_next, P_next, loglik_t)
 
     (_, _, loglik), (x_f, P_f, loglik_by_year) = jax.lax.scan(
-            step, (x0, P0, jnp.array(0.0)), (y, R))
+            step, (x0, P0, jnp.array(0.0)), (y, R, obs_mask))
 
     # Rauch-Tung-Striebel backward smoother.  The number of years is small
     # (34 in the NIR application), so an unrolled Python loop is fine and
@@ -88,6 +101,8 @@ def damped_trend_kalman(
         ca_obs_weight,
         x0_var_z: float = 1.0,
         x0_var_g: float = 0.05 ** 2,
+        pt_obs_mask=None,
+        ca_obs_mask=None,
         ):
     """Run the joint damped-trend Kalman filter for a batch of parameter draws.
 
@@ -102,12 +117,31 @@ def damped_trend_kalman(
     ``ca_obs_weight`` scales the national likelihood.  It is implemented as a
     reduction of the national measurement variance, which is equivalent to
     repeating that measurement ``ca_obs_weight`` times.
+
+    ``pt_obs_mask`` and ``ca_obs_mask`` have shapes ``(n_years, n_regions)``
+    and ``(n_years,)`` and are ``True`` where the corresponding target is a
+    real observation.  Missing entries are excluded from the likelihood and
+    from the smoother update.  They are draw-independent and may be omitted,
+    in which case all targets are treated as observed.
     """
     n_regions = phi.shape[0]
     n_draws = phi.shape[1]
     n_years = target_ca_mean.shape[0]
     n_states = 2 * n_regions
     n_obs = n_regions + 1
+
+    if pt_obs_mask is None:
+        pt_obs_mask = jnp.ones((n_years, n_regions), dtype=bool)
+    else:
+        pt_obs_mask = jnp.asarray(pt_obs_mask, dtype=bool)
+        assert pt_obs_mask.shape == (n_years, n_regions), pt_obs_mask.shape
+    if ca_obs_mask is None:
+        ca_obs_mask = jnp.ones((n_years,), dtype=bool)
+    else:
+        ca_obs_mask = jnp.asarray(ca_obs_mask, dtype=bool)
+        assert ca_obs_mask.shape == (n_years,), ca_obs_mask.shape
+    obs_mask = jnp.concatenate(
+            [pt_obs_mask, ca_obs_mask[:, None]], axis=1)
 
     def one_draw(
             phi_i,
@@ -166,6 +200,7 @@ def damped_trend_kalman(
                 R=obs_var,
                 x0=x0,
                 P0=P0,
+                obs_mask=obs_mask,
                 )
 
         z_idx = jnp.arange(0, n_states, 2)

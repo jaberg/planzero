@@ -82,3 +82,80 @@ def test_national_observation_updates_all_regions_jointly():
     assert np.all(z_mean[0, 0] > 0.0)
     np.testing.assert_allclose(z_mean[0, 0, 0], z_mean[0, 0, 1],
                                rtol=1e-12, atol=1e-12)
+
+
+def test_masked_provincial_observation_is_ignored():
+    n_regions = 1
+    n_draws = 1
+    n_years = 2
+
+    def run(pt_value, observed):
+        return damped_trend_kalman(
+                phi=jnp.zeros((n_regions, n_draws)),
+                sigma_g=jnp.zeros((n_regions, n_draws)),
+                sigma_proc=jnp.zeros((n_regions, n_draws)),
+                pt_loc=jnp.zeros((n_regions, n_draws)),
+                pt_scale=jnp.ones((n_regions, n_draws)),
+                pt_floor=jnp.zeros((n_regions, n_draws)),
+                target_pt_mean=jnp.full(
+                    (n_years, n_regions, n_draws), pt_value),
+                target_pt_var=jnp.full(
+                    (n_years, n_regions, n_draws), 0.1),
+                # Matches the national intercept (1 + sum(pt_loc)) so the
+                # national observation is neutral in this test.
+                target_ca_mean=jnp.ones((n_years, n_draws)),
+                target_ca_var=jnp.ones((n_years, n_draws)),
+                ca_obs_weight=1,
+                x0_var_z=1.0,
+                x0_var_g=0.0,
+                pt_obs_mask=jnp.full((n_years, n_regions), observed),
+                )
+
+    ll_a, z_a, var_a, _ = run(100.0, observed=False)
+    ll_b, z_b, var_b, _ = run(1e6, observed=False)
+
+    # The masked rows must be completely absent from the likelihood and the
+    # state update, no matter what placeholder value was used.
+    np.testing.assert_allclose(z_a, z_b, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(var_a, var_b, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(ll_a, ll_b, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(z_a, 0.0, atol=1e-12)
+
+    # The same value would move the state if it were treated as observed.
+    _, z_observed, _, _ = run(100.0, observed=True)
+    assert not np.allclose(z_a, z_observed)
+
+
+def test_masked_national_observation_is_ignored():
+    n_regions = 1
+    n_draws = 1
+    n_years = 2
+
+    def run(ca_value, observed):
+        return damped_trend_kalman(
+                phi=jnp.zeros((n_regions, n_draws)),
+                sigma_g=jnp.zeros((n_regions, n_draws)),
+                sigma_proc=jnp.zeros((n_regions, n_draws)),
+                pt_loc=jnp.zeros((n_regions, n_draws)),
+                pt_scale=jnp.ones((n_regions, n_draws)),
+                pt_floor=jnp.zeros((n_regions, n_draws)),
+                target_pt_mean=jnp.ones((n_years, n_regions, n_draws)),
+                target_pt_var=jnp.full(
+                    (n_years, n_regions, n_draws), 0.1),
+                target_ca_mean=jnp.full((n_years, n_draws), ca_value),
+                target_ca_var=jnp.full((n_years, n_draws), 0.5),
+                ca_obs_weight=1,
+                x0_var_z=1.0,
+                x0_var_g=0.0,
+                ca_obs_mask=jnp.full((n_years,), observed),
+                )
+
+    ll_a, z_a, var_a, _ = run(0.0, observed=False)
+    ll_b, z_b, var_b, _ = run(1e6, observed=False)
+
+    np.testing.assert_allclose(z_a, z_b, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(var_a, var_b, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(ll_a, ll_b, rtol=1e-12, atol=1e-12)
+
+    _, z_observed, _, _ = run(0.0, observed=True)
+    assert not np.allclose(z_a, z_observed)
