@@ -43,6 +43,15 @@ def custom_sum(args_iter):
 class NIR_ModelElement(ModelElement):
 
     @property
+    def provides_own_likelihood(self) -> bool:
+        """True when the element supplies its own observation likelihood.
+
+        Such elements must not also have a KL-based observation attached by
+        ``Sector_GHG_Observation``, or the data would be counted twice.
+        """
+        return False
+
+    @property
     def ktCO2e_emissions_ca(
             self,
             ) -> dict[tuple[IPCC_Sector, GHG], AnnualKey]:
@@ -119,7 +128,7 @@ class Sector_GHG_Observation(ModelElement):
 
     @property
     def version_id(self) -> VersionID:
-        return (1,)
+        return (1, self.fit_to_data)
 
     @varkey_property()
     def _contributors(self) -> dict[int, AnnualKey]:
@@ -456,13 +465,27 @@ class NIR_ScenarioModel(ScenarioModel):
             raise NotImplementedError()
         return nir_elem
 
-    def _add_Sector_GHG_Observation(self, sector, ghg, mcmc_group, fit_to_data:bool, nir_elem):
+    def _add_Sector_GHG_Observation(
+            self,
+            sector,
+            ghg,
+            mcmc_group,
+            fit_to_data:bool,
+            nir_elem,
+            contributor_elem=None,
+            ):
+        # A contributor that supplies its own likelihood (e.g. the Kalman
+        # damped-trend model) must not also get the generic KL observation.
+        effective_fit_to_data = (
+                fit_to_data
+                and not getattr(
+                    contributor_elem, 'provides_own_likelihood', False))
         sgo = Sector_GHG_Observation(
                 sector=sector,
                 ghg=ghg,
                 nir_ca_key=nir_elem.ca_key,
                 nir_pt_keys=nir_elem.pt_keys,
-                fit_to_data=fit_to_data,
+                fit_to_data=effective_fit_to_data,
                 )
         self.add_element(sgo, mcmc_group=mcmc_group)
         self.mv.forgettable_dist_keys.update(
@@ -500,7 +523,10 @@ class NIR_ScenarioModel(ScenarioModel):
                                 )
 
                 if (sector, ghg) not in self.sector_ghg_observations:
-                    sgo = self._add_Sector_GHG_Observation(sector, ghg, mcmc_group, fit_to_data, nir_elem)
+                    sgo = self._add_Sector_GHG_Observation(
+                            sector, ghg, mcmc_group, fit_to_data,
+                            nir_elem,
+                            contributor_elem=nme)
                     if sector not in self.sector_sum_over_ghg:
                         ssog = Sector_Sum_Over_GHG(sector=sector)
                         self.add_element(ssog, mcmc_group=None)

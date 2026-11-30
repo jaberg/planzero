@@ -105,6 +105,20 @@ class SymmetricBlendedLogNormal(Distribution):
         return type(self)(**kwargs)
 
     @property
+    def mean(self) -> jnp.ndarray:
+        """Analytic mixture mean, accounting for the lognormal components."""
+        log_weights = self._get_log_weights()
+        weights = jnp.exp(log_weights)  # batch_shape + (3,)
+
+        log_loc = self._active_lognormal_mu()
+        mean_neg = -jnp.exp(log_loc + 0.5 * self.scale_neg ** 2)
+        mean_norm = self.mu
+        mean_pos = jnp.exp(log_loc + 0.5 * self.scale_pos ** 2)
+
+        comp_means = jnp.stack([mean_neg, mean_norm, mean_pos], axis=-1)
+        return jnp.sum(weights * comp_means, axis=-1)
+
+    @property
     def variance(self) -> jnp.ndarray:
         # Analytic mixture variance of the three components. This mirrors the
         # moment calculation used by the mixture, including the log-normal
