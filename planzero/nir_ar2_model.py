@@ -113,8 +113,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         # there is a problem in the prior specification, which
         # allows strongly multimodal solution of a single random region
         # being solely reponsible for national total, and the rest confidently zero
-        return (jnp.array(ca_mean / 13),
-                jnp.array(ca_mean * 2 / 13),
+        return (jnp.broadcast_to(ca_mean / 13, (13,) + ws.mcmc_broadcast_shape),
+                jnp.broadcast_to(ca_mean * 2 / 13, (13,) + ws.mcmc_broadcast_shape),
                 (jnp.array(ca_mean * 0.2)
                  if self.sector == IPCC_Sector.Nitric_Acid_Production
                  else jnp.array(ca_mean / 13))
@@ -453,13 +453,13 @@ class LinearTrend_ScenarioModel(NIR_ScenarioModel):
                         self.mv.forgettable_dist_keys.add(
                                 snorm_elem.ktCO2e_ca_key)
 
-                        if (sector == IPCC_Sector.Transport__Road__Light_Duty_Gasoline_Trucks
-                            and ghg == GHG.CO2):
+
+                        if (sector == IPCC_Sector.Transport__Other__Agriculture_and_Forestry
+                            and ghg == GHG.CH4):
                             self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
-                                    num_warmup=self.MCMC_args.num_warmup,
+                                    num_warmup=750,
                                     num_samples=self.MCMC_args.num_samples,
-                                    NUTS_args=NUTS_Arguments(
-                                        target_accept_prob=0.995))
+                                    NUTS_args=NUTS_Arguments())
 
         self.add_emissions_sums()
         self.add_element_prenir_2025_m04()
