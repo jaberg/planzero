@@ -455,11 +455,19 @@ class LinearTrend_ScenarioModel(NIR_ScenarioModel):
 
 
                         if (sector == IPCC_Sector.Transport__Other__Agriculture_and_Forestry
-                            and ghg == GHG.CH4):
+                             and ghg == GHG.CH4):
                             self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
                                     num_warmup=750,
                                     num_samples=self.MCMC_args.num_samples,
                                     NUTS_args=NUTS_Arguments())
+                        if ((sector == IPCC_Sector.Other_Product_Manufacture_and_Use
+                             and ghg == GHG.PFCs)
+                            or (sector == IPCC_Sector.Wetlands
+                                and ghg == GHG.CO2)):
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=500,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments(target_accept_prob=0.9))
 
         self.add_emissions_sums()
         self.add_element_prenir_2025_m04()

@@ -473,6 +473,8 @@ def _compute_mcmc_submodel(
     with open(sentinel_tmp, 'wb') as ofile:
         pickle.dump((model_name, model_version_hash, model_seed_hash), ofile)
         pickle.dump(saved_sample_sites, ofile)
+        diagnostics = getattr(mcmc, 'planzero_mcmc_diagnostics', None)
+        pickle.dump(diagnostics, ofile)
     os.replace(sentinel_tmp, local_sentinel)
     infer_key = (version_hash, seed_hash)
     _register_inference(
