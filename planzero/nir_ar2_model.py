@@ -432,7 +432,7 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 class LinearTrend_ScenarioModel(NIR_ScenarioModel):
 
     special_handling = (
-            (),
+            ((IPCC_Sector.Aluminium_Production, GHG.SF6),),
             (),
             (),
             (),
