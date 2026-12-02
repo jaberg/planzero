@@ -50,6 +50,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
     _ktCO2e_ca_key: AnnualKey
     _ktCO2e_pt_keys: dict[PT, AnnualKey]
 
+    sigma_g_coef = 0.01
+
     def __init__(self,
                  sector:IPCC_Sector,
                  ghg:GHG,
@@ -76,7 +78,9 @@ class LinearTrend_ModelElement(NIR_ModelElement):
     def version_id(self):
         # v3: heuristically filled provincial targets are excluded from the
         # Kalman likelihood via an observed-data mask.
-        return (3,)
+        return (3,
+                self.sigma_g_coef,
+                )
 
     @property
     def provides_own_likelihood(self) -> bool:
@@ -356,7 +360,7 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 
         # how much innovation do we expect in growth from year to year?
         ws.dist.general['sigma_g_raw'] = dist.HalfNormal().expand_by((n_regions,))
-        ws.val.general['sigma_g'] = ws.val.general['sigma_g_raw'] / 10
+        ws.val.general['sigma_g'] = ws.val.general['sigma_g_raw'] * self.sigma_g_coef
 
         ws.dist.general['sigma_proc_init_raw'] = dist.HalfNormal().expand_by((n_regions,))
         ws.val.general['sigma_proc_init'] = ws.val.general['sigma_proc_init_raw']
