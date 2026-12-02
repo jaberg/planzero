@@ -6,6 +6,7 @@ import numpyro.distributions as dist
 from .symmetric_blended_lognormal import (
     SymmetricBlendedLogNormal,
     kl_divergence_uniform_normal_mixture,
+    kl_divergence_uniform_normal_mixture_quad_p,
     kl_P_SBLN_Q_uniform_normal_mixture,
 )
 
@@ -199,3 +200,201 @@ def test_kl_nonneg():
                 n_quad=n_quad,
                 clip=False)
         assert 5.04 < kl < 5.053
+
+
+def test_only_positive_support_support_and_params():
+    p = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    assert p.only_positive_support is True
+    assert p.support == dist.constraints.greater_than_eq(0.0)
+
+    p_real = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=False)
+    assert p_real.only_positive_support is False
+    assert p_real.support == dist.constraints.real
+
+    # indexing preserves static aux field
+    p_vec = SymmetricBlendedLogNormal(
+            mu=jnp.array([1.0, 2.0]), scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    assert p_vec[0].only_positive_support is True
+
+    leaves, treedef = jax.tree_util.tree_flatten(p)
+    p2 = jax.tree_util.tree_unflatten(treedef, leaves)
+    assert p2.only_positive_support is True
+
+
+def test_only_positive_support_no_negative_mass():
+    p = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    samples = p.sample(jrandom.key(0), sample_shape=(100_000,))
+    assert bool(jnp.all(samples >= 0))
+    assert float(p.log_prob(jnp.array(-1.0))) == float('-inf')
+    assert bool(jnp.all(jnp.isneginf(p.log_prob(jnp.array([-1.0, -0.1, -1e-6])))))
+
+    weights = jnp.exp(p._get_log_weights())
+    assert float(weights[0]) == 0.0
+    assert jnp.allclose(jnp.sum(weights), 1.0)
+
+
+def test_only_positive_support_mean_variance_match_monte_carlo():
+    p = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    samples = p.sample(jrandom.key(1), sample_shape=(500_000,))
+    mc_mean = jnp.mean(samples)
+    mc_var = jnp.var(samples)
+    assert jnp.isfinite(p.mean)
+    assert jnp.isfinite(p.variance)
+    assert float(p.mean) >= 0
+    assert float(p.variance) >= 0
+    assert float(jnp.abs(p.mean - mc_mean)) < 5e-3, (p.mean, mc_mean)
+    assert float(jnp.abs(p.variance - mc_var)) < 5e-3, (p.variance, mc_var)
+
+
+def test_only_positive_support_negative_mu_interpreted_by_magnitude():
+    # Negative mu is interpreted by magnitude on the positive side for the
+    # lognormal component location; weight gating still follows mu/deadzone.
+    p_neg = SymmetricBlendedLogNormal(
+            mu=-1.5, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    samples = p_neg.sample(jrandom.key(2), sample_shape=(100_000,))
+    assert bool(jnp.all(samples >= 0))
+    assert jnp.isfinite(p_neg.mean)
+    assert jnp.isfinite(p_neg.variance)
+    assert float(p_neg.mean) >= 0
+    assert float(p_neg.variance) >= 0
+    # Active lognormal mu uses abs(mu) with positive scale.
+    p_pos = SymmetricBlendedLogNormal(
+            mu=1.5, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    assert jnp.allclose(p_neg._active_lognormal_mu(), p_pos._active_lognormal_mu())
+
+
+def test_kl_only_positive_support_matches_monte_carlo_truncated_normal():
+    p = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    q = dist.TruncatedNormal(loc=1.0, scale=0.35, low=0.0)
+    kl_q = dist.kl_divergence(p, q)
+    samples = p.sample(jrandom.key(3), sample_shape=(300_000,))
+    kl_mc = jnp.mean(p.log_prob(samples) - q.log_prob(samples))
+    assert jnp.isfinite(kl_q)
+    assert float(kl_q) >= 0
+    assert float(jnp.abs(kl_q - kl_mc)) < 0.02, (kl_q, kl_mc)
+
+
+def test_kl_only_positive_support_matches_monte_carlo_gamma():
+    p = SymmetricBlendedLogNormal(
+            mu=2.0, scale_neg=.1, scale_norm=.4, scale_pos=.2,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    q = dist.Gamma(concentration=8.0, rate=4.0)
+    kl_q = dist.kl_divergence(p, q)
+    samples = p.sample(jrandom.key(4), sample_shape=(300_000,))
+    kl_mc = jnp.mean(p.log_prob(samples) - q.log_prob(samples))
+    assert jnp.isfinite(kl_q)
+    assert float(kl_q) >= 0
+    assert float(jnp.abs(kl_q - kl_mc)) < 0.03, (kl_q, kl_mc)
+
+
+def test_kl_only_positive_support_batched_q_mixture_semantics():
+    p = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    loc = jnp.array([0.8, 1.0, 1.2, 1.4], dtype=jnp.float64)
+    scale = jnp.array([0.2, 0.25, 0.3, 0.35], dtype=jnp.float64)
+    q = dist.TruncatedNormal(loc=loc, scale=scale, low=0.0)
+    kl_q = dist.kl_divergence(p, q)
+    assert kl_q.shape == ()
+
+    samples = p.sample(jrandom.key(5), sample_shape=(200_000,))
+    log_p = p.log_prob(samples)
+    log_q_components = jax.vmap(lambda x: q.log_prob(x))(samples)
+    log_q_mix = jax.nn.logsumexp(log_q_components, axis=1) - jnp.log(loc.shape[0])
+    kl_mc = jnp.mean(log_p - log_q_mix)
+    assert jnp.isfinite(kl_q)
+    assert float(kl_q) >= 0
+    assert float(jnp.abs(kl_q - kl_mc)) < 0.03, (kl_q, kl_mc)
+
+
+def test_kl_only_positive_support_quad_p_not_implemented():
+    p = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    try:
+        kl_divergence_uniform_normal_mixture_quad_p(
+                p, jnp.array([[1.0]]), jnp.array([[0.3]]))
+        assert False, 'expected NotImplementedError'
+    except NotImplementedError:
+        pass
+
+
+def test_kl_real_support_p_positive_support_q_is_inf():
+    # P has real support (negative component active); Q is positive-only.
+    p = SymmetricBlendedLogNormal(
+            mu=-1.0, scale_neg=.2, scale_norm=.3, scale_pos=.2,
+            transition_rate=10.0, norm_dominance=1.0, deadzone=.1,
+            only_positive_support=False)
+    assert float(jnp.exp(p._get_log_weights())[0]) > 0
+    q = dist.TruncatedNormal(loc=0.5, scale=0.3, low=0.0)
+    kl_q = dist.kl_divergence(p, q)
+    assert bool(jnp.isinf(kl_q))
+    assert float(kl_q) > 0
+
+
+def test_kl_dispatches_for_positive_support_distributions():
+    p = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+
+    qn = dist.Normal(1.0, 0.4)
+    kl_n = dist.kl_divergence(p, qn)
+    kl_n_ref = kl_divergence_uniform_normal_mixture(
+            p, q_mu=jnp.array([1.0]), q_sigma=jnp.array([0.4]), n_quad=32)
+    assert jnp.isfinite(kl_n)
+    assert float(kl_n) >= 0
+    assert jnp.allclose(kl_n, kl_n_ref, atol=1e-6)
+
+    qt = dist.TruncatedNormal(loc=1.0, scale=0.4, low=0.0)
+    kl_t = dist.kl_divergence(p, qt)
+    assert jnp.isfinite(kl_t)
+    assert float(kl_t) >= 0
+
+    qg = dist.Gamma(4.0, 4.0)
+    kl_g = dist.kl_divergence(p, qg)
+    assert jnp.isfinite(kl_g)
+    assert float(kl_g) >= 0
+
+
+def test_only_positive_support_kl_converges_with_n_quad():
+    p = SymmetricBlendedLogNormal(
+            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
+            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
+            only_positive_support=True)
+    q = dist.TruncatedNormal(loc=1.0, scale=0.35, low=0.0)
+    kl_16 = dist.kl_divergence(p, q) if False else None
+    # use internal quadrature through dispatch path by constructing fresh dists
+    # (dispatch has fixed n_quad=32); check direct helper for convergence.
+    from .symmetric_blended_lognormal import _kl_sbln_to_distribution
+    k16 = _kl_sbln_to_distribution(p, q, n_quad=16)
+    k32 = _kl_sbln_to_distribution(p, q, n_quad=32)
+    k64 = _kl_sbln_to_distribution(p, q, n_quad=64)
+    k128 = _kl_sbln_to_distribution(p, q, n_quad=128)
+    assert bool(jnp.all(jnp.isfinite(jnp.stack([k16, k32, k64, k128]))))
+    assert float(jnp.abs(k64 - k128)) < 5e-4, (k64, k128)
+    assert float(jnp.abs(k32 - k64)) < 5e-4, (k32, k64)

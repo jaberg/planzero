@@ -351,13 +351,17 @@ def _uniform_normal_mixture_log_prob(
     Q(x) = (1/M) * sum_m N(x | q_mu[m], q_sigma[m]).
     """
     (M, *_mushape) = q_mu.shape
-    (_, *_xshape) = x.shape
-    assert len(_mushape) == len(_xshape)
-    for ii, jj in zip(_mushape, _xshape):
-        assert ii == jj or ii == 1 or jj == 1
-    components = dist.Normal(q_mu[:, None, ...], q_sigma[:, None, ...])
-    log_q = jax.nn.logsumexp(components.log_prob(x), axis=0)
+    # Broadcast mixture components against x. q_mu/q_sigma are (M, *batchish).
+    components = dist.Normal(q_mu[(slice(None),) + (None,) * (x.ndim)],
+                             q_sigma[(slice(None),) + (None,) * (x.ndim)])
+    log_q = jax.nn.logsumexp(components.log_prob(x[None, ...]), axis=0)
     rval = log_q - jnp.log(M)
+    # When q params were broadcast-expanded to match p batch, collapse
+    # singleton dims while preserving x.shape.
+    while rval.ndim > x.ndim and rval.shape[0] == 1:
+        rval = jnp.squeeze(rval, axis=0)
+    while rval.ndim > x.ndim and rval.shape[-1] == 1:
+        rval = jnp.squeeze(rval, axis=-1)
     assert rval.shape == x.shape
     return rval
 
@@ -454,6 +458,29 @@ def kl_P_SBLN_Q_uniform_normal_mixture(
     integrand_neg = _p_minus_q(neg_x)
     if p.only_positive_support:
         integrand_neg = jnp.zeros_like(integrand_neg)
+    else:
+        # If Q has no support on negative values, KL is +inf when the
+        # negative component has positive weight.
+        if q_dist is not None:
+            q_neg = q_dist.log_prob(neg_x)
+            try:
+                neg_in_support = q_dist.support.check(neg_x)
+            except Exception:
+                neg_in_support = jnp.isfinite(q_neg)
+        else:
+            q_neg = _uniform_normal_mixture_log_prob(
+                    jnp.asarray(q_mu), jnp.asarray(q_sigma), neg_x)
+            neg_in_support = jnp.isfinite(q_neg)
+        while q_neg.ndim > neg_x.ndim:
+            q_neg = jnp.moveaxis(q_neg, -1, 0)
+            q_neg = jax.nn.logsumexp(q_neg, axis=0) - jnp.log(q_neg.shape[0])
+        while neg_in_support.ndim > neg_x.ndim:
+            neg_in_support = jnp.any(neg_in_support, axis=0)
+        neg_unsupported = jnp.any(~neg_in_support, axis=0)
+        neg_has_mass = jnp.exp(p._get_log_weights())[..., 0] > 0
+        neg_unsupported = jnp.broadcast_to(neg_unsupported, jnp.shape(neg_has_mass))
+        mask = jnp.reshape((neg_has_mass & neg_unsupported), integrand_neg.shape[1:])
+        integrand_neg = jnp.where(mask[None, ...], jnp.inf, integrand_neg)
 
     if p.only_positive_support:
         integrand_mid = _truncated_normal_cdf_transform_expectation(
@@ -476,7 +503,7 @@ def kl_P_SBLN_Q_uniform_normal_mixture(
 
     raw_kl = (integrand * mixture_weights).sum(axis=-1)
     if clip:
-        return jnp.maximum(0, raw_kl)
+        return jnp.where(jnp.isinf(raw_kl), raw_kl, jnp.maximum(0, raw_kl))
     return raw_kl
 
 
