@@ -185,6 +185,21 @@ def near_zero_sector_ghgs():
     return rval
 
 
+def emissions_can_be_negative(sector: IPCC_Sector, ghg: GHG) -> bool:
+    """Return whether a sector-GHG can have physically negative emissions.
+
+    The rule is sector-level for now; ``ghg`` is accepted so future
+    sector-gas exceptions can be added without changing call sites.
+    """
+    del ghg
+    return sector in {
+        IPCC_Sector.Harvested_Wood_Products,
+        IPCC_Sector.Forest_Land,
+        IPCC_Sector.Cropland,
+        IPCC_Sector.Settlements,
+    }
+
+
 def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
     """Returns  ca_dist, pt_dists""" # XXX backward rel to fn name
     arr_pt, arr_ca = ktCO2e_dense_w_nan()
@@ -207,11 +222,7 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
             # happens with wastewater CO2 only case I think
             unc = 1.0 # 100% uncertainty
 
-        if sector in [IPCC_Sector.Harvested_Wood_Products,
-                      IPCC_Sector.Forest_Land,
-                      IPCC_Sector.Cropland,
-                      IPCC_Sector.Settlements, # some provinces sometimes have negative settlement emissions
-                     ]:
+        if emissions_can_be_negative(sector, ghg):
             # Case 2: sectors that can be negative or positive
             rolloff = 100 # kt CO2e
             eps = 1
@@ -429,16 +440,7 @@ def ktCO2e_numpyro_dist_pt_ca_years(
         [pc_unc_1990, pc_unc_2023]) / 100.
     unc = np.maximum(unc, 0.01)
 
-    # can-be-negative bool
-    # some provinces sometimes have negative settlement emissions
-    can_neg = sector in [
-        IPCC_Sector.Harvested_Wood_Products,
-        IPCC_Sector.Forest_Land,
-        IPCC_Sector.Cropland,
-        IPCC_Sector.Settlements,
-        ]
-
-    if can_neg:
+    if emissions_can_be_negative(sector, ghg):
         mu_ca, rolloff_ca, relerr_ca, mu_pt, roll_pt, rel_pt\
                 = _ktCO2e_numpyro_dist_pt_ca_years_real(
                     ktco2e_ca,

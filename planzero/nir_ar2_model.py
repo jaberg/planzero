@@ -8,6 +8,7 @@ import numpyro.distributions as dist
 from .enums import GHG, PT, IPCC_Sector
 from .kalman import damped_trend_kalman
 from .nir2025 import (
+    emissions_can_be_negative,
     idx_of_ghg,
     idx_of_sector,
     ktCO2e_dense_w_nan,
@@ -76,9 +77,9 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 
     @property
     def version_id(self):
-        # v3: heuristically filled provincial targets are excluded from the
-        # Kalman likelihood via an observed-data mask.
-        return (3,
+        # v4: nonnegative sector-gas emissions are reported as
+        # TruncatedNormal(..., low=0) rather than Normal.
+        return (4,
                 self.sigma_g_coef,
                 )
 
@@ -395,14 +396,21 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         ktCO2e_sigma_ca = jnp.sqrt((ktCO2e_sigma ** 2).sum(axis=1))
         ktCO2e_mu_ca = ktCO2e_mu.sum(axis=1)
 
+        if emissions_can_be_negative(self.sector, self.ghg):
+            pt_dist_cls = dist.Normal
+            ca_dist = dist.Normal(ktCO2e_mu_ca, ktCO2e_sigma_ca)
+        else:
+            pt_dist_cls = lambda loc, scale: dist.TruncatedNormal(
+                    loc=loc, scale=scale, low=0.0)
+            ca_dist = dist.TruncatedNormal(
+                    loc=ktCO2e_mu_ca, scale=ktCO2e_sigma_ca, low=0.0)
+
         for ii, pt in enumerate(pt for pt in PT if pt != PT.XX):
-            ws.dist.annual[self.ktCO2e_pt_keys[pt]] = dist.Normal(
+            ws.dist.annual[self.ktCO2e_pt_keys[pt]] = pt_dist_cls(
                     ktCO2e_mu[:, ii],
                     ktCO2e_sigma[:, ii])
 
-        ws.dist.annual[self.ktCO2e_ca_key] = dist.Normal(
-                ktCO2e_mu_ca,
-                ktCO2e_sigma_ca)
+        ws.dist.annual[self.ktCO2e_ca_key] = ca_dist
 
     @property
     def ktCO2e_emissions_ca(
