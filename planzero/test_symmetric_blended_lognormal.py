@@ -6,7 +6,6 @@ import numpyro.distributions as dist
 from .symmetric_blended_lognormal import (
     SymmetricBlendedLogNormal,
     kl_divergence_uniform_normal_mixture,
-    kl_divergence_uniform_normal_mixture_quad_p,
     kl_P_SBLN_Q_uniform_normal_mixture,
 )
 
@@ -330,19 +329,6 @@ def test_kl_only_positive_support_batched_q_mixture_semantics():
     assert float(jnp.abs(kl_q - kl_mc)) < 0.03, (kl_q, kl_mc)
 
 
-def test_kl_only_positive_support_quad_p_not_implemented():
-    p = SymmetricBlendedLogNormal(
-            mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
-            transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
-            only_positive_support=True)
-    try:
-        kl_divergence_uniform_normal_mixture_quad_p(
-                p, jnp.array([[1.0]]), jnp.array([[0.3]]))
-        assert False, 'expected NotImplementedError'
-    except NotImplementedError:
-        pass
-
-
 def test_kl_real_support_p_positive_support_q_is_inf():
     # P has real support (negative component active); Q is positive-only.
     p = SymmetricBlendedLogNormal(
@@ -387,7 +373,6 @@ def test_only_positive_support_kl_converges_with_n_quad():
             transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
             only_positive_support=True)
     q = dist.TruncatedNormal(loc=1.0, scale=0.35, low=0.0)
-    kl_16 = dist.kl_divergence(p, q) if False else None
     # use internal quadrature through dispatch path by constructing fresh dists
     # (dispatch has fixed n_quad=32); check direct helper for convergence.
     from .symmetric_blended_lognormal import _kl_sbln_to_distribution
@@ -398,3 +383,37 @@ def test_only_positive_support_kl_converges_with_n_quad():
     assert bool(jnp.all(jnp.isfinite(jnp.stack([k16, k32, k64, k128]))))
     assert float(jnp.abs(k64 - k128)) < 5e-4, (k64, k128)
     assert float(jnp.abs(k32 - k64)) < 5e-4, (k32, k64)
+
+
+def test_approximately_how_its_called_from_prenir_element():
+    foo = dist.Normal(loc=jnp.ones((61, 500)), scale=jnp.ones((61, 500)))
+    pred_dist = pred_year = dist.LeftTruncatedDistribution(
+            base_dist=foo,
+            low=0.0)
+    model_years = jnp.arange(1990, 1990 + 61)
+    model_idx_of_prediction_year = 34
+
+    def _slice_param(x):
+        if hasattr(x, 'ndim') and x.ndim > 0 and x.shape[0] == model_years.shape[0]:
+            return x[model_idx_of_prediction_year]
+        return x
+    pred_year = jax.tree_util.tree_map(_slice_param, pred_dist)
+    pred_year._batch_shape = pred_dist.batch_shape[1:]
+
+    nir_dist = SymmetricBlendedLogNormal(
+            mu=1.0,
+            scale_neg=.1,
+            scale_norm=.3,
+            scale_pos=.1,
+            transition_rate=10.0,
+            norm_dominance=10.0,
+            deadzone=.1,
+            only_positive_support=False)
+    assert nir_dist.shape() == ()
+    from numpyro.distributions import kl as kl_mod
+    print(pred_year)
+    print(pred_year.base_dist)
+    print(pred_year.base_dist.loc.shape)
+    print(pred_year.base_dist.scale.shape)
+    kl = kl_mod.kl_divergence(nir_dist, pred_year)
+    assert kl.shape == ()

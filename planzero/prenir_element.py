@@ -271,6 +271,8 @@ class PreNIR_ModelElement(ModelElement):
                     return x[model_idx_of_prediction_year]
                 return x
             pred_year = jax.tree_util.tree_map(_slice_param, pred_dist)
+            assert pred_year._batch_shape[0] == ws.n_posterior_years
+            pred_year._batch_shape = pred_dist.batch_shape[1:]
             # pred_year has batch shape (n_mcmc,): interpret as n_mcmc
             # equally-weighted mixture components. SBLN KL dispatch handles
             # this as a uniform mixture over the trailing component axis.
