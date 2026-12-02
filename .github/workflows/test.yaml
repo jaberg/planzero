@@ -104,8 +104,15 @@ jobs:
           path: ${{ env.PLANZERO_MODEL_REGISTRY_ROOT }}/${{ steps.cache_key_LinearTrend.outputs.registry_basename }}
           key: ${{ steps.cache_key_LinearTrend.outputs.registry_basename }}
 
-      - name: LinearTrend inference
-        run: python -m planzero registry_computation --model=LinearTrend_2024_12_31
+      - parallel:
+        - name: LinearTrend inference
+          run: python -m planzero registry_computation --model=LinearTrend_2024_12_31
+
+        - name: LinearTrend inference
+          run: python -m planzero registry_computation --model=LinearTrend_2024_12_31
+
+        - name: LinearTrend inference
+          run: python -m planzero registry_computation --model=LinearTrend_2024_12_31
 
       - name: Save inference cache for LinearTrend
         if: steps.restore_LinearTrend.outputs.cache-hit != 'true'

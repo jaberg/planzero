@@ -23,9 +23,12 @@ class SymmetricBlendedLogNormal(Distribution):
         "norm_dominance": constraints.real,
         "deadzone": constraints.positive,
     }
+    pytree_aux_fields = ("only_positive_support",)
 
     @property
     def support(self):
+        if self.only_positive_support:
+            return constraints.greater_than_eq(0.0)
         return constraints.real
 
     mu: jnp.ndarray
@@ -35,9 +38,10 @@ class SymmetricBlendedLogNormal(Distribution):
     transition_rate: jnp.ndarray
     norm_dominance: jnp.ndarray
     deadzone: jnp.ndarray
+    only_positive_support: bool
 
     @classmethod
-    def rolloff_relerr(cls, mu, rolloff, relerr, **kwargs):
+    def rolloff_relerr(cls, mu, rolloff, relerr, only_positive_support=False, **kwargs):
         """
         mu: the mean of the distribution it's "closeness" to 0 is measured relative to `rolloff`.
         rolloff: if small relative to abs(mu), the distribution is strongly one-sided. Considering mu as a parameter, it controls how sharply the distribution might change as mu approaches 0.
@@ -57,6 +61,7 @@ class SymmetricBlendedLogNormal(Distribution):
             transition_rate=10.0 / rolloff,
             norm_dominance=10.0,
             deadzone=rolloff / 10,
+            only_positive_support=only_positive_support,
             **kwargs)
 
     @property
@@ -69,8 +74,19 @@ class SymmetricBlendedLogNormal(Distribution):
 
     def __init__(self, mu=0, scale_neg=.1, scale_norm=1.0, scale_pos=.1,
                  transition_rate=1.0, norm_dominance=10.0, deadzone=1,
+                 only_positive_support=False,
                  validate_args=None, dtype=jnp.float64):
-        """mu is the mean of the distribution """
+        """mu is the mean of the distribution.
+
+        When ``only_positive_support`` is True, the negative component has
+        zero weight, the middle component is a ``TruncatedNormal`` with
+        ``low=0``, and negative ``mu`` values are interpreted by magnitude on
+        the positive side.
+        In practice, it is not expected that mu will be negativewhen only_positive_support is True.
+        In future, this combination may raise a NotImplementedError.
+        """
+
+        self.only_positive_support = bool(only_positive_support)
 
         # transition_rate dictates how sharply the mixture switches
         # norm_dominance dictates how wide the "normal" regime is around mu=0
@@ -101,6 +117,7 @@ class SymmetricBlendedLogNormal(Distribution):
             broadcasted = jnp.broadcast_to(jnp.asarray(arr), batch_shape) \
                 if batch_shape else jnp.asarray(arr)
             kwargs[name] = broadcasted[item]
+        kwargs["only_positive_support"] = self.only_positive_support
         kwargs["validate_args"] = self._validate_args
         return type(self)(**kwargs)
 
@@ -112,7 +129,12 @@ class SymmetricBlendedLogNormal(Distribution):
 
         log_loc = self._active_lognormal_mu()
         mean_neg = -jnp.exp(log_loc + 0.5 * self.scale_neg ** 2)
-        mean_norm = self.mu
+        if self.only_positive_support:
+            mid = dist.TruncatedNormal(self.mu, self.scale_norm, low=0.0)
+            mean_norm = mid.mean
+            mean_neg = jnp.zeros_like(mean_norm)
+        else:
+            mean_norm = self.mu
         mean_pos = jnp.exp(log_loc + 0.5 * self.scale_pos ** 2)
 
         comp_means = jnp.stack([mean_neg, mean_norm, mean_pos], axis=-1)
@@ -134,9 +156,16 @@ class SymmetricBlendedLogNormal(Distribution):
         var_neg = (jnp.exp(self.scale_neg ** 2) - 1.0) * jnp.exp(
             2.0 * log_loc + self.scale_neg ** 2)
 
-        # Normal component.
-        mean_norm = self.mu
-        var_norm = self.scale_norm ** 2
+        # Normal / truncated-normal component.
+        if self.only_positive_support:
+            mid = dist.TruncatedNormal(self.mu, self.scale_norm, low=0.0)
+            mean_norm = mid.mean
+            var_norm = mid.variance
+            mean_neg = jnp.zeros_like(mean_norm)
+            var_neg = jnp.zeros_like(var_norm)
+        else:
+            mean_norm = self.mu
+            var_norm = self.scale_norm ** 2
 
         # Positive log-normal component.
         mean_pos = jnp.exp(log_loc + 0.5 * self.scale_pos ** 2)
@@ -162,6 +191,8 @@ class SymmetricBlendedLogNormal(Distribution):
             -self.mu > self.deadzone,
             (-self.mu - self.deadzone) * self.transition_rate,
             -jnp.inf)
+        if self.only_positive_support:
+            logit_neg = jnp.full_like(self.mu, -jnp.inf)
         logit_norm = self.norm_dominance * jnp.ones_like(self.mu)
         logit_pos = jnp.where(
             self.mu > self.deadzone,
@@ -182,6 +213,10 @@ class SymmetricBlendedLogNormal(Distribution):
         # log_mean - scale ** 2 / 2 = log_mu
         # exp(log_mean - scale ** 2 / 2) = mu
         mean = self.mu
+        if self.only_positive_support:
+            scale = self.scale_pos
+            mu = jnp.log(jnp.abs(mean) + 1e-6) - scale ** 2 / 2
+            return mu
         scale = jnp.where(mean < 0, self.scale_neg, self.scale_pos)
         mu = jnp.log(jnp.abs(mean) + 1e-6) - scale ** 2 / 2
         return mu
@@ -207,8 +242,14 @@ class SymmetricBlendedLogNormal(Distribution):
         # 3. Sample from all three distributions
         samp_neg = -dist.LogNormal(log_loc, self.scale_neg).sample(
             key_neg, sample_shape)
-        samp_norm = dist.Normal(self.mu, self.scale_norm).sample(
-            key_norm, sample_shape)
+        if self.only_positive_support:
+            samp_norm = dist.TruncatedNormal(
+                    self.mu, self.scale_norm, low=0.0).sample(
+                key_norm, sample_shape)
+            samp_neg = jnp.zeros_like(samp_norm)
+        else:
+            samp_norm = dist.Normal(self.mu, self.scale_norm).sample(
+                key_norm, sample_shape)
         samp_pos = dist.LogNormal(log_loc, self.scale_pos).sample(
             key_pos, sample_shape)
 
@@ -236,14 +277,25 @@ class SymmetricBlendedLogNormal(Distribution):
         safe_val_for_pos = jnp.where(value > 0, value, 1.0)
 
         # Component 0: Negative Log-Normal
-        log_p_neg = jnp.where(
-            value < 0,
-            dist.LogNormal(log_loc, self.scale_neg).log_prob(safe_val_for_neg),
-            -jnp.inf
-        )
+        if self.only_positive_support:
+            log_p_neg = jnp.full_like(jnp.asarray(value), -jnp.inf)
+        else:
+            log_p_neg = jnp.where(
+                value < 0,
+                dist.LogNormal(log_loc, self.scale_neg).log_prob(safe_val_for_neg),
+                -jnp.inf
+            )
 
-        # Component 1: Normal
-        log_p_norm = dist.Normal(self.mu, self.scale_norm).log_prob(value)
+        # Component 1: Normal / TruncatedNormal
+        if self.only_positive_support:
+            safe_val_for_norm = jnp.where(value >= 0, value, 0.0)
+            log_p_norm = jnp.where(
+                value >= 0,
+                dist.TruncatedNormal(
+                    self.mu, self.scale_norm, low=0.0).log_prob(safe_val_for_norm),
+                -jnp.inf)
+        else:
+            log_p_norm = dist.Normal(self.mu, self.scale_norm).log_prob(value)
 
         # Component 2: Positive Log-Normal
         log_p_pos = jnp.where(
@@ -282,6 +334,14 @@ def _gauss_hermite(n_quad: int):
     return jnp.asarray(np.sqrt(2.0) * nodes), jnp.asarray(weights_unnorm) / jnp.sqrt(jnp.pi)
 
 
+def _gauss_legendre_01(n_quad: int):
+    """Return Gauss-Legendre nodes/weights mapped to [0, 1]."""
+    nodes, weights = np.polynomial.legendre.leggauss(n_quad)
+    nodes_01 = 0.5 * (nodes + 1.0)
+    weights_01 = 0.5 * weights
+    return jnp.asarray(nodes_01), jnp.asarray(weights_01)
+
+
 def _uniform_normal_mixture_log_prob(
         q_mu:jnp.ndarray, # (M,...)
         q_sigma:jnp.ndarray, # (M,...)
@@ -302,6 +362,30 @@ def _uniform_normal_mixture_log_prob(
     return rval
 
 
+def _q_log_prob(q_mu, q_sigma, q_dist, x):
+    if q_dist is not None:
+        return q_dist.log_prob(x)
+    return _uniform_normal_mixture_log_prob(
+            jnp.asarray(q_mu), jnp.asarray(q_sigma), x)
+
+
+def _truncated_normal_cdf_transform_expectation(
+        loc, scale, low, g, n_quad: int):
+    """E[g(X)] for X ~ TruncatedNormal(loc, scale, low=low)."""
+    nodes_01, weights_01 = _gauss_legendre_01(n_quad)
+    base = dist.Normal(0.0, 1.0)
+    alpha = (low - loc) / scale
+    u0 = base.cdf(alpha)
+    eps = jnp.asarray(1e-12, dtype=u0.dtype)
+    u0 = jnp.clip(u0, 0.0, 1.0 - eps)
+    z = 1.0 - u0
+    u = u0 + z * nodes_01.reshape((n_quad,) + (1,) * len(jnp.shape(loc)))
+    u = jnp.clip(u, eps, 1.0 - eps)
+    x = loc + scale * jax.scipy.special.ndtri(u)
+    weights = weights_01.reshape((n_quad,) + (1,) * len(jnp.shape(loc)))
+    return jnp.sum(weights * g(x), axis=0)
+
+
 
 
 def _uniform_normal_mixture_variance(q_mu, q_sigma):
@@ -319,6 +403,7 @@ def kl_P_SBLN_Q_uniform_normal_mixture(
         q_sigma, # (N,) + batch_shape
         n_quad: int = 64,
         clip=True,
+        q_dist=None,
         ) -> jnp.ndarray: # batch_shape
 
     p_shape = p.batch_shape
@@ -338,31 +423,51 @@ def kl_P_SBLN_Q_uniform_normal_mixture(
     # y_nodes: hermite points for positive mixture component
     # (note that the values of y_nodes may be negative numbers)
     y_nodes = nodes * y_sigma_pos + y_mu
-
-    # hermite points for middle term
-    x_nodes = nodes * x_sigma + p.mu
-
     exp_y_nodes = jnp.exp(y_nodes)
 
-    integrand_neg = (
-            dist.LogNormal(y_mu, y_sigma_neg).log_prob(exp_y_nodes)
-            - _uniform_normal_mixture_log_prob(
-                jnp.asarray(q_mu), jnp.asarray(q_sigma), -exp_y_nodes))
+    def _p_minus_q(x):
+        # x has shape (n_quad,) + p.batch_shape. Q should be scalar-batch
+        # (MixtureSameFamily) or have batch shape p.batch_shape. As a
+        # compatibility path, if Q has an extra trailing batch axis of M
+        # components, interpret it as a uniform mixture over that axis.
+        p_log_prob = p.log_prob(x)
+        if q_dist is not None:
+            q_batch = q_dist.batch_shape
+            x_for_q = x
+            extra = len(q_batch) - len(p.batch_shape)
+            if extra > 0 and q_batch[:len(p.batch_shape)] == p.batch_shape:
+                # Append singleton axes for Q's trailing component dims.
+                x_for_q = x.reshape(x.shape + (1,) * extra)
+            q_log_prob = q_dist.log_prob(x_for_q)
+        else:
+            q_log_prob = _uniform_normal_mixture_log_prob(
+                    jnp.asarray(q_mu), jnp.asarray(q_sigma), x)
+        # Reduce any extra trailing component axes to a uniform mixture.
+        while q_log_prob.ndim > p_log_prob.ndim:
+            q_log_prob = jnp.moveaxis(q_log_prob, -1, 0)
+            q_log_prob = jax.nn.logsumexp(q_log_prob, axis=0) - jnp.log(q_log_prob.shape[0])
+        return p_log_prob - q_log_prob
 
-    integrand_mid = (
-            dist.Normal(p.mu, x_sigma).log_prob(x_nodes)
-            - _uniform_normal_mixture_log_prob(
-                jnp.asarray(q_mu), jnp.asarray(q_sigma), x_nodes))
+    # Negative lognormal component. In only-positive-support mode this has
+    # weight zero; still compute a safe finite integrand to avoid NaNs.
+    neg_x = jnp.where(p.only_positive_support, exp_y_nodes, -exp_y_nodes)
+    integrand_neg = _p_minus_q(neg_x)
+    if p.only_positive_support:
+        integrand_neg = jnp.zeros_like(integrand_neg)
 
-    integrand_pos = (
-            dist.LogNormal(y_mu, y_sigma_pos).log_prob(exp_y_nodes)
-            - _uniform_normal_mixture_log_prob(
-                jnp.asarray(q_mu), jnp.asarray(q_sigma), exp_y_nodes))
+    if p.only_positive_support:
+        integrand_mid = _truncated_normal_cdf_transform_expectation(
+                p.mu, x_sigma, jnp.asarray(0.0, dtype=x_sigma.dtype), _p_minus_q, n_quad)
+    else:
+        x_nodes = nodes * x_sigma + p.mu
+        integrand_mid = (_p_minus_q(x_nodes) * weights_arr).sum(axis=0)
+
+    integrand_pos = _p_minus_q(exp_y_nodes)
 
     # batch_shape + (3,)
     integrand = jnp.stack([
         (integrand_neg * weights_arr).sum(axis=0),
-        (integrand_mid * weights_arr).sum(axis=0),
+        integrand_mid,
         (integrand_pos * weights_arr).sum(axis=0),
         ], axis=-1)
 
@@ -372,8 +477,7 @@ def kl_P_SBLN_Q_uniform_normal_mixture(
     raw_kl = (integrand * mixture_weights).sum(axis=-1)
     if clip:
         return jnp.maximum(0, raw_kl)
-    else:
-        return raw_kl
+    return raw_kl
 
 
 def kl_divergence_uniform_normal_mixture_quad_p(
@@ -386,6 +490,10 @@ def kl_divergence_uniform_normal_mixture_quad_p(
     # by a single moment-matched Gaussian with P's mixture mean and variance.
     # This is useful when the SBLN is the more concentrated distribution and
     # component-tailored nodes may not cover the relevant region well.
+    if getattr(p, 'only_positive_support', False):
+        raise NotImplementedError(
+                'kl_divergence_uniform_normal_mixture_quad_p does not support '
+                'only_positive_support=True')
     p_shape = p.batch_shape
     v_nodes, v_weights = _gauss_hermite(n_quad)
     # print(v_nodes)
@@ -493,6 +601,18 @@ def kl_divergence_uniform_normal_mixture(p, q_mu, q_sigma, n_quad: int = 64):
     return rval
 
 
+def _kl_sbln_to_distribution(p: SymmetricBlendedLogNormal, q: dist.Distribution,
+                             n_quad: int = 32):
+    # Q should have scalar/broadcastable batch shape; MixtureSameFamily is the
+    # preferred representation for per-draw prediction mixtures.
+    return kl_P_SBLN_Q_uniform_normal_mixture(
+            p,
+            q_mu=None,
+            q_sigma=None,
+            n_quad=n_quad,
+            q_dist=q)
+
+
 @kl.dispatch(dist.TransformedDistribution, dist.Normal)
 def kl_divergence(p:dist.TransformedDistribution, q:dist.Normal) -> jnp.ndarray:
     if (len(p.transforms) == 1
@@ -547,3 +667,14 @@ def kl_divergence(p:SymmetricBlendedLogNormal, q:dist.Normal) -> jnp.ndarray:  #
         return rval
     else:
         raise NotImplementedError(q.batch_shape, p.batch_shape)
+
+
+@kl.dispatch(SymmetricBlendedLogNormal, dist.Gamma)
+def kl_divergence(p:SymmetricBlendedLogNormal, q:dist.Gamma) -> jnp.ndarray:  # noqa: F811
+    return _kl_sbln_to_distribution(p, q)
+
+
+@kl.dispatch(SymmetricBlendedLogNormal, dist.truncated.LeftTruncatedDistribution)
+def kl_divergence(p:SymmetricBlendedLogNormal,
+                  q:dist.truncated.LeftTruncatedDistribution) -> jnp.ndarray:  # noqa: F811
+    return _kl_sbln_to_distribution(p, q)

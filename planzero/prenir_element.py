@@ -1,3 +1,4 @@
+import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dists
@@ -249,29 +250,36 @@ class PreNIR_ModelElement(ModelElement):
         if isinstance(pred_dist, dists.Normal):
             pred_mu = pred_dist.loc
             pred_sigma_pt = pred_dist.scale
+            mu_pred_year = pred_mu[model_idx_of_prediction_year]
+            sigma_pred_year = pred_sigma_pt[model_idx_of_prediction_year]
+            assert mu_pred_year.shape == (ws.n_mcmc,)
+            assert sigma_pred_year.shape == (ws.n_mcmc,)
+            assert nir_dist.shape() == ()
+            kl = kl_divergence_uniform_normal_mixture(
+                    nir_dist,
+                    q_mu=mu_pred_year,
+                    q_sigma=sigma_pred_year)
         elif isinstance(pred_dist, (
                 dists.Gamma,
                 dists.truncated.LeftTruncatedDistribution)):
-            # Moment-matched Normal approximation. Exact KL for SBLN against
-            # positive-support prediction families is not implemented here;
-            # this keeps PreNIR scoring working when LinearTrend outputs are
-            # truncated/passed through Sector_GHG_Observation.
-            pred_mu = pred_dist.mean
-            pred_sigma_pt = jnp.sqrt(jnp.maximum(pred_dist.variance, 1e-12))
+            # Exact SBLN-vs-distribution KL. Interpret the per-MCMC prediction
+            # draws as n_mcmc equally-weighted mixture components with scalar
+            # batch shape, matching the Normal-mixture PreNIR semantics.
+            from numpyro.distributions import kl as kl_mod
+            def _slice_param(x):
+                if hasattr(x, 'ndim') and x.ndim > 0 and x.shape[0] == model_years.shape[0]:
+                    return x[model_idx_of_prediction_year]
+                return x
+            pred_year = jax.tree_util.tree_map(_slice_param, pred_dist)
+            # pred_year has batch shape (n_mcmc,): interpret as n_mcmc
+            # equally-weighted mixture components. SBLN KL dispatch handles
+            # this as a uniform mixture over the trailing component axis.
+            assert nir_dist.shape() == ()
+            kl = kl_mod.kl_divergence(nir_dist, pred_year)
         else:
             raise NotImplementedError(pred_dist)
 
-        mu_pred_year = pred_mu[model_idx_of_prediction_year]
-        sigma_pred_year = pred_sigma_pt[model_idx_of_prediction_year]
-        assert mu_pred_year.shape == (ws.n_mcmc,)
-        assert sigma_pred_year.shape == (ws.n_mcmc,)
-        assert nir_dist.shape() == ()
-        kl = kl_divergence_uniform_normal_mixture(
-                nir_dist,
-                q_mu=mu_pred_year,
-                q_sigma=sigma_pred_year)
-        assert jnp.isfinite(kl), (
-                key, mu_pred_year, sigma_pred_year)
+        assert jnp.isfinite(kl), (key, pred_dist)
         assert kl.shape == ()
         assert weight.shape == ()
         assert float(kl) >= 0
