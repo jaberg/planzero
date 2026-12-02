@@ -91,6 +91,30 @@ jobs:
           path: ${{ env.PLANZERO_MODEL_REGISTRY_ROOT }}/${{ steps.cache_key_static_normals_2024_12_31.outputs.registry_basename }}
           key: ${{ steps.cache_key_static_normals_2024_12_31.outputs.registry_basename }}
 
+      # LinearTrend Model
+
+      - name: Cache key for LinearTrend
+        id: cache_key_LinearTrend
+        run: echo "registry_basename=$(python -m planzero registry_basename --model=LinearTrend_2024_12_31)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore inference cache for LinearTrend
+        id: restore_LinearTrend
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.PLANZERO_MODEL_REGISTRY_ROOT }}/${{ steps.cache_key_LinearTrend.outputs.registry_basename }}
+          key: ${{ steps.cache_key_LinearTrend.outputs.registry_basename }}
+
+      - name: LinearTrend inference
+        run: python -m planzero registry_computation --model=LinearTrend_2024_12_31
+
+      - name: Save inference cache for LinearTrend
+        if: steps.restore_LinearTrend.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.PLANZERO_MODEL_REGISTRY_ROOT }}/${{ steps.cache_key_LinearTrend.outputs.registry_basename }}
+          key: ${{ steps.cache_key_LinearTrend.outputs.registry_basename }}
+
+
       # Scaling Model
 
       - name: Cache key for Scaling model
@@ -144,6 +168,9 @@ jobs:
 
       - name: Site Model Summary Stats for Static_Normals_2024_12_31
         run: python -m planzero site_model_summary_stats --model=Static_Normals_2024_12_31
+
+      - name: Site Model Summary Stats for LinearTrend_2024_12_31
+        run: python -m planzero site_model_summary_stats --model=LinearTrend_2024_12_31
 
       - name: Site Model Summary Stats for Scaling
         run: python -m planzero site_model_summary_stats --model=Scaling
