@@ -246,7 +246,7 @@ def _scan_available_inferences(force: bool = False) -> dict[tuple[str, str], Ava
                 except OSError:
                     mtime_ns = 0
                 infer_key = (submodel_version_hash, submodel_seed_hash)
-                assert infer_key not in discovered
+                assert infer_key not in discovered, (name, parts)
                 discovered[infer_key] = AvailableInference(
                     infer_key=infer_key,
                     model_name=model_name,
