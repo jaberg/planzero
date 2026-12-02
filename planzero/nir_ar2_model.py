@@ -431,6 +431,13 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 
 class LinearTrend_ScenarioModel(NIR_ScenarioModel):
 
+    special_handling = (
+            (),
+            (),
+            (),
+            (),
+            )
+
     def __init__(self,
                  data_cutoff:datetime.date,
                  last_forecast_year=2050,
@@ -442,7 +449,7 @@ class LinearTrend_ScenarioModel(NIR_ScenarioModel):
         super().__init__(
                 last_forecast_year=last_forecast_year,
                 data_cutoff=data_cutoff,
-                num_warmup=500,
+                num_warmup=250,
                 num_samples=500,
                 expect_all_sectors=(sectors==IPCC_Sector),
                 )
@@ -465,21 +472,26 @@ class LinearTrend_ScenarioModel(NIR_ScenarioModel):
                         self.mv.forgettable_dist_keys.add(
                                 snorm_elem.ktCO2e_ca_key)
 
-
-                        if (sector == IPCC_Sector.Transport__Other__Agriculture_and_Forestry
-                             and ghg == GHG.CH4):
-                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
-                                    num_warmup=750,
-                                    num_samples=self.MCMC_args.num_samples,
-                                    NUTS_args=NUTS_Arguments())
-                        if ((sector == IPCC_Sector.Other_Product_Manufacture_and_Use
-                             and ghg == GHG.PFCs)
-                            or (sector == IPCC_Sector.Wetlands
-                                and ghg == GHG.CO2)):
+                        if (sector, ghg) in self.special_handling[0]:
                             self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
                                     num_warmup=500,
                                     num_samples=self.MCMC_args.num_samples,
-                                    NUTS_args=NUTS_Arguments(target_accept_prob=0.9))
+                                    NUTS_args=NUTS_Arguments())
+                        elif (sector, ghg) in self.special_handling[1]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=1000,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments())
+                        elif (sector, ghg) in self.special_handling[2]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=500,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
+                        elif (sector, ghg) in self.special_handling[3]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=1000,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
 
         self.add_emissions_sums()
         self.add_element_prenir_2025_m04()
