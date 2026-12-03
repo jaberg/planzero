@@ -57,6 +57,5 @@ class LinearTrend_2024_12_31(SiteInference):
     @property
     def posts_developing_this_page(self) -> list[str]:
         return [
-                #'StaticNormals', # 2026-06-28
-                #'ProbabilisticNIR2025', # 2026-05-20
+                'LinTrend', # 2026-11-23
                 ]
