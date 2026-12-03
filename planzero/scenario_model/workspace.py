@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpyro
 from numpyro.distributions.distribution import Distribution
@@ -860,8 +861,7 @@ class Workspace:
         if self.phase == Phase.Prior:
             return dist
         else:
-            if isinstance(dist, Distribution):
-                return right_pad_universal(dist)
+            return _right_pad_universal(dist)
 
     def mcmc_broadcast_ndarray(self, nd:jnp.ndarray) -> jnp.ndarray:
         if self.phase == Phase.Prior:
@@ -881,31 +881,19 @@ class Workspace:
         if self.phase == Phase.Prior:
             return dist
         else:
-            padded = right_pad_universal(dist)
+            padded = _right_pad_universal(dist)
             return padded.expand(dist.shape() + (self.n_mcmc,))
 
 
-def right_pad_universal(dist):
+def _right_pad_universal(base_dist:Distribution) -> Distribution:
     """
-    Right-pads ANY NumPyro distribution's batch_shape with (1,).
-    Safely handles both scalar parameters and matrix parameters.
+    Right-pads a NumPyro distribution's batch_shape with (1,).
     """
-    new_params = {}
-
-    # Look up the exact event dimensions required for each parameter
-    for param_name, constraint in dist.arg_constraints.items():
-        val = getattr(dist, param_name)
-        val = jnp.asarray(val)  # Ensure it is a JAX array
-
-        # constraint.event_dim tells us how many dimensions are at the end
-        # of the array that belong to the "event".
-        # We calculate the insertion axis to be right BEFORE the event dimensions.
-        event_dim = constraint.event_dim
-        insert_axis = val.ndim - event_dim
-
-        new_params[param_name] = jnp.expand_dims(val, axis=insert_axis)
-
-    # Re-instantiate the distribution using the reshaped parameters.
-    # Because we are calling the constructor anew, NumPyro will automatically
-    # calculate and set the correct _batch_shape for us!
-    return type(dist)(**new_params)
+    def _pad_param(x):
+        if hasattr(x, 'ndim'):
+            return x[..., None]
+        return x
+    rval = jax.tree_util.tree_map(_pad_param, base_dist)
+    assert rval._batch_shape == base_dist._batch_shape
+    rval._batch_shape = base_dist._batch_shape + (1,)
+    return rval

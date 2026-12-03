@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -6,7 +6,9 @@ import jax.random as jrandom
 import numpy as np
 import numpyro.distributions as dist
 from jax.typing import ArrayLike
+from numpyro._typing import NumLike
 from numpyro.distributions import Distribution, constraints, kl
+from numpyro.distributions.constraints import Constraint
 from numpyro.distributions.util import promote_shapes
 
 
@@ -123,22 +125,25 @@ class SymmetricBlendedLogNormal(Distribution):
 
     @property
     def mean(self) -> jnp.ndarray:
-        """Analytic mixture mean, accounting for the lognormal components."""
-        log_weights = self._get_log_weights()
-        weights = jnp.exp(log_weights)  # batch_shape + (3,)
+        """Analytic mixture mean, accounting for the lognormal components.
 
-        log_loc = self._active_lognormal_mu()
-        mean_neg = -jnp.exp(log_loc + 0.5 * self.scale_neg ** 2)
+        When self.only_positive_support is False, this will be self.mu
+        """
         if self.only_positive_support:
+            log_weights = self._get_log_weights()
+            weights = jnp.exp(log_weights)  # batch_shape + (3,)
+
+            log_loc = self._active_lognormal_mu()
+            mean_neg = -jnp.exp(log_loc + 0.5 * self.scale_neg ** 2)
             mid = dist.TruncatedNormal(self.mu, self.scale_norm, low=0.0)
             mean_norm = mid.mean
             mean_neg = jnp.zeros_like(mean_norm)
-        else:
-            mean_norm = self.mu
-        mean_pos = jnp.exp(log_loc + 0.5 * self.scale_pos ** 2)
+            mean_pos = jnp.exp(log_loc + 0.5 * self.scale_pos ** 2)
 
-        comp_means = jnp.stack([mean_neg, mean_norm, mean_pos], axis=-1)
-        return jnp.sum(weights * comp_means, axis=-1)
+            comp_means = jnp.stack([mean_neg, mean_norm, mean_pos], axis=-1)
+            return jnp.sum(weights * comp_means, axis=-1)
+        else:
+            return self.mu
 
     @property
     def variance(self) -> jnp.ndarray:
@@ -262,7 +267,9 @@ class SymmetricBlendedLogNormal(Distribution):
 
     def log_prob(self, value:ArrayLike, intermediates:list[Any]|None=None):
         if self._validate_args:
-            self._validate_sample(value)
+            is_valid = self._validate_sample(value)
+        else:
+            is_valid = None
         if intermediates is not None:
             raise NotImplementedError(intermediates)
 
@@ -318,7 +325,10 @@ class SymmetricBlendedLogNormal(Distribution):
             assert rval.shape == value.shape
         else:
             assert rval.shape == ()
-        return rval
+        if is_valid is None:
+            return rval
+        else:
+            return jnp.where(is_valid, rval, -jnp.inf)
 
 
 def _gauss_hermite(n_quad: int):
@@ -383,113 +393,59 @@ def _truncated_normal_cdf_transform_expectation(
     eps = jnp.asarray(1e-12, dtype=u0.dtype)
     u0 = jnp.clip(u0, 0.0, 1.0 - eps)
     z = 1.0 - u0
-    u = u0 + z * nodes_01.reshape((n_quad,) + (1,) * len(jnp.shape(loc)))
+    u = u0 + z * nodes_01.reshape((n_quad,) + (1,) * len(jnp.shape(alpha)))
     u = jnp.clip(u, eps, 1.0 - eps)
     x = loc + scale * jax.scipy.special.ndtri(u)
-    weights = weights_01.reshape((n_quad,) + (1,) * len(jnp.shape(loc)))
+    weights = weights_01.reshape((n_quad,) + (1,) * len(jnp.shape(alpha)))
     return jnp.sum(weights * g(x), axis=0)
 
 
-
-
-def _uniform_normal_mixture_variance(q_mu, q_sigma):
-    q_mu = jnp.asarray(q_mu)
-    q_sigma = jnp.asarray(q_sigma)
-    mix_mean = jnp.mean(q_mu, axis=0)
-    mix_second = jnp.mean(q_sigma ** 2 + q_mu ** 2, axis=0)
-    return mix_second - mix_mean ** 2
-
-
-@jax.jit(static_argnames=['n_quad', 'clip'])
-def kl_P_SBLN_Q_uniform_normal_mixture(
-        p, # batch_shape
-        q_mu, # (N,) + batch_shape
-        q_sigma, # (N,) + batch_shape
-        n_quad: int = 64,
-        clip=True,
-        q_dist=None,
-        ) -> jnp.ndarray: # batch_shape
-
-    p_shape = p.batch_shape
+@jax.jit(static_argnames=['n_quad'])
+def _kl_sbln_to_distribution(p: SymmetricBlendedLogNormal,
+                             q: dist.Distribution,
+                             n_quad: int = 32) -> jnp.ndarray: # broadcast of p and q batch_shape
     v_nodes, v_weights = _gauss_hermite(n_quad)
-
-    nodes = v_nodes.reshape((n_quad,) + (1,) * len(p_shape))
-    weights_arr = v_weights.reshape((n_quad,) + (1,) * len(p_shape))
+    batch_shape = jax.lax.broadcast_shapes(p.batch_shape, q.batch_shape)
+    print(batch_shape, p.batch_shape, q.batch_shape)
+    nodes = v_nodes.reshape((n_quad,) + (1,) * len(batch_shape))
+    weights_arr = v_weights.reshape((n_quad,) + (1,) * len(batch_shape))
 
     # parameters of all three components
     # where Y corresponds to the [positive] log-domain
     # where X = exp(Y)
     y_mu = p._active_lognormal_mu()
     y_sigma_pos = p.scale_pos
-    y_sigma_neg = p.scale_neg
-    x_sigma = p.scale_norm
 
     # y_nodes: hermite points for positive mixture component
     # (note that the values of y_nodes may be negative numbers)
     y_nodes = nodes * y_sigma_pos + y_mu
     exp_y_nodes = jnp.exp(y_nodes)
 
-    def _p_minus_q(x):
-        # x has shape (n_quad,) + p.batch_shape. Q should be scalar-batch
-        # (MixtureSameFamily) or have batch shape p.batch_shape. As a
-        # compatibility path, if Q has an extra trailing batch axis of M
-        # components, interpret it as a uniform mixture over that axis.
-        p_log_prob = p.log_prob(x)
-        if q_dist is not None:
-            q_batch = q_dist.batch_shape
-            x_for_q = x
-            extra = len(q_batch) - len(p.batch_shape)
-            if extra > 0 and q_batch[:len(p.batch_shape)] == p.batch_shape:
-                # Append singleton axes for Q's trailing component dims.
-                x_for_q = x.reshape(x.shape + (1,) * extra)
-            q_log_prob = q_dist.log_prob(x_for_q)
-        else:
-            q_log_prob = _uniform_normal_mixture_log_prob(
-                    jnp.asarray(q_mu), jnp.asarray(q_sigma), x)
-        # Reduce any extra trailing component axes to a uniform mixture.
-        while q_log_prob.ndim > p_log_prob.ndim:
-            q_log_prob = jnp.moveaxis(q_log_prob, -1, 0)
-            q_log_prob = jax.nn.logsumexp(q_log_prob, axis=0) - jnp.log(q_log_prob.shape[0])
+    def _logp_minus_logq(x):
+        assert q.support is not None, q
+        p_log_prob = jnp.where(p.support(x),
+                               p.log_prob(jnp.where(p.support(x), x, 0.5)),
+                               -jnp.inf)
+        q_log_prob = jnp.where(q.support(x),
+                               q.log_prob(jnp.where(q.support(x), x, 0.5)),
+                               -jnp.inf)
         return p_log_prob - q_log_prob
-
-    # Negative lognormal component. In only-positive-support mode this has
-    # weight zero; still compute a safe finite integrand to avoid NaNs.
-    neg_x = jnp.where(p.only_positive_support, exp_y_nodes, -exp_y_nodes)
-    integrand_neg = _p_minus_q(neg_x)
-    if p.only_positive_support:
-        integrand_neg = jnp.zeros_like(integrand_neg)
-    else:
-        # If Q has no support on negative values, KL is +inf when the
-        # negative component has positive weight.
-        if q_dist is not None:
-            q_neg = q_dist.log_prob(neg_x)
-            try:
-                neg_in_support = q_dist.support.check(neg_x)
-            except Exception:
-                neg_in_support = jnp.isfinite(q_neg)
-        else:
-            q_neg = _uniform_normal_mixture_log_prob(
-                    jnp.asarray(q_mu), jnp.asarray(q_sigma), neg_x)
-            neg_in_support = jnp.isfinite(q_neg)
-        while q_neg.ndim > neg_x.ndim:
-            q_neg = jnp.moveaxis(q_neg, -1, 0)
-            q_neg = jax.nn.logsumexp(q_neg, axis=0) - jnp.log(q_neg.shape[0])
-        while neg_in_support.ndim > neg_x.ndim:
-            neg_in_support = jnp.any(neg_in_support, axis=0)
-        neg_unsupported = jnp.any(~neg_in_support, axis=0)
-        neg_has_mass = jnp.exp(p._get_log_weights())[..., 0] > 0
-        neg_unsupported = jnp.broadcast_to(neg_unsupported, jnp.shape(neg_has_mass))
-        mask = jnp.reshape((neg_has_mass & neg_unsupported), integrand_neg.shape[1:])
-        integrand_neg = jnp.where(mask[None, ...], jnp.inf, integrand_neg)
 
     if p.only_positive_support:
         integrand_mid = _truncated_normal_cdf_transform_expectation(
-                p.mu, x_sigma, jnp.asarray(0.0, dtype=x_sigma.dtype), _p_minus_q, n_quad)
+                p.mu, p.scale_norm,  #loc, scale
+                low=jnp.full(fill_value=0.0, shape=batch_shape, dtype=p.scale_norm.dtype),
+                g=_logp_minus_logq,
+                n_quad=n_quad)
     else:
-        x_nodes = nodes * x_sigma + p.mu
-        integrand_mid = (_p_minus_q(x_nodes) * weights_arr).sum(axis=0)
+        integrand_mid = (_logp_minus_logq(nodes * p.scale_norm + p.mu) * weights_arr).sum(axis=0)
 
-    integrand_pos = _p_minus_q(exp_y_nodes)
+    # Negative lognormal component. In only-positive-support mode this has
+    # weight zero; still compute a safe finite integrand to avoid NaNs.
+    integrand_neg = jnp.where(p.only_positive_support,
+                              jnp.zeros(()),
+                              _logp_minus_logq(-exp_y_nodes))
+    integrand_pos = _logp_minus_logq(exp_y_nodes)
 
     # batch_shape + (3,)
     integrand = jnp.stack([
@@ -502,75 +458,9 @@ def kl_P_SBLN_Q_uniform_normal_mixture(
     mixture_weights = jnp.exp(p._get_log_weights())
 
     raw_kl = (integrand * mixture_weights).sum(axis=-1)
-    if clip:
-        return jnp.where(jnp.isinf(raw_kl), raw_kl, jnp.maximum(0, raw_kl))
-    return raw_kl
-
-
-@jax.jit(static_argnames=['n_quad'])
-def kl_P_normal_Q_uniform_normal_mixture(p:dist.Normal,
-                                         q_mu, q_sigma,
-                                         n_quad: int = 64):
-    # arrays of shape (n_quad,)
-    v_nodes, v_weights = _gauss_hermite(n_quad)
-
-    # arrays that will broadcast over batch_shape
-    p_shape = p.batch_shape
-    nodes = v_nodes.reshape((-1,) + (1,) * len(p_shape))
-    weights = v_weights.reshape((-1,) + (1,) * len(p_shape))
-
-    def f(x):
-        return p.log_prob(x) - _uniform_normal_mixture_log_prob(q_mu, q_sigma, x)
-
-    if p_shape == ():
-        kl = (weights * f(p.mean + jnp.sqrt(p.variance) * nodes)).sum()
-    else:
-        raise NotImplementedError()
-    return kl
-
-
-def kl_divergence_uniform_normal_mixture(p, q_mu, q_sigma, n_quad: int = 64):
-    assert q_sigma.shape == q_mu.shape
-    # assert all(s > 0 for s in q_sigma), q_sigma  ## messes up jit
-
-    q_shape = q_mu.shape
-    p_shape = p.batch_shape
-    try:
-        assert len(q_shape) >= len(p_shape)
-        if len(p_shape):
-            qp_shape = q_shape[-len(p_shape):]
-
-            assert len(qp_shape) == len(p_shape)
-            for qpsi, psi in zip(qp_shape, p_shape):
-                assert qpsi == psi or qpsi == 1
-    except AssertionError as err:
-        err.add_note('q_shape must explicitly include p_shape dims for broadcasting')
-        err.add_note(f'p_shape={p_shape}')
-        err.add_note(f'q_shape={q_shape}')
-        raise
-
-    if isinstance(p, SymmetricBlendedLogNormal):
-        rval = kl_P_SBLN_Q_uniform_normal_mixture(
-            p, q_mu, q_sigma, n_quad=n_quad)
-    elif isinstance(p, dist.Normal):
-        rval = kl_P_normal_Q_uniform_normal_mixture(
-            p, q_mu, q_sigma, n_quad=n_quad)
-    else:
-        raise NotImplementedError(p)
-
+    rval = jnp.maximum(0, raw_kl)
+    assert rval.shape == batch_shape
     return rval
-
-
-def _kl_sbln_to_distribution(p: SymmetricBlendedLogNormal, q: dist.Distribution,
-                             n_quad: int = 32):
-    # Q should have scalar/broadcastable batch shape; MixtureSameFamily is the
-    # preferred representation for per-draw prediction mixtures.
-    return kl_P_SBLN_Q_uniform_normal_mixture(
-            p,
-            q_mu=None,
-            q_sigma=None,
-            n_quad=n_quad,
-            q_dist=q)
 
 
 @kl.dispatch(dist.TransformedDistribution, dist.Normal)
@@ -596,37 +486,7 @@ def kl_divergence(p:dist.TransformedDistribution, q:dist.Normal) -> jnp.ndarray:
 
 @kl.dispatch(SymmetricBlendedLogNormal, dist.Normal)
 def kl_divergence(p:SymmetricBlendedLogNormal, q:dist.Normal) -> jnp.ndarray:  # noqa: F811
-    n_quad = 32 # future env var?
-    if q.batch_shape == ():
-        n_missing_dims = 1 + len(p.batch_shape)
-        rval = kl_divergence_uniform_normal_mixture(
-                p,
-                q_mu=jnp.array(q.loc)[(None,) * n_missing_dims],
-                q_sigma=jnp.array(q.scale)[(None,) * n_missing_dims],
-                n_quad=n_quad,
-                )
-        assert rval.shape == p.batch_shape
-        return rval
-    elif q.batch_shape == p.batch_shape:
-        # TODO adapt kl_divergence_uniform_normal_mixture to work on broadcasted q_mu, q_sigma
-        if isinstance(q.loc, (jnp.ndarray, int, float)):
-            q_mu = jnp.zeros_like(p.mu) + q.loc
-        else:
-            raise NotImplementedError(q.loc)
-        if isinstance(q.scale, (jnp.ndarray, int, float)):
-            q_sigma = jnp.zeros_like(p.mu) + q.scale
-        else:
-            raise NotImplementedError(q.loc)
-        rval = kl_divergence_uniform_normal_mixture(
-                p,
-                q_mu=q_mu[None, ...],
-                q_sigma=q_sigma[None, ...],
-                n_quad=n_quad,
-                )
-        assert rval.shape == p.batch_shape
-        return rval
-    else:
-        raise NotImplementedError(q.batch_shape, p.batch_shape)
+    return _kl_sbln_to_distribution(p, q)
 
 
 @kl.dispatch(SymmetricBlendedLogNormal, dist.Gamma)
@@ -637,4 +497,53 @@ def kl_divergence(p:SymmetricBlendedLogNormal, q:dist.Gamma) -> jnp.ndarray:  # 
 @kl.dispatch(SymmetricBlendedLogNormal, dist.truncated.LeftTruncatedDistribution)
 def kl_divergence(p:SymmetricBlendedLogNormal,
                   q:dist.truncated.LeftTruncatedDistribution) -> jnp.ndarray:  # noqa: F811
+    return _kl_sbln_to_distribution(p, q)
+
+
+@kl.dispatch(SymmetricBlendedLogNormal, dist.MixtureSameFamily)
+def kl_divergence(p:SymmetricBlendedLogNormal,
+                  q:dist.MixtureSameFamily) -> jnp.ndarray:  # noqa: F811
+    return _kl_sbln_to_distribution(p, q)
+
+
+class LeftTruncatedMixtureSameFamily(Distribution):
+
+    arg_constraints = {  # noqa: RUF012
+        "low": constraints.real,
+    }
+    pytree_data_fields = ("base_dist", "low", "_support")
+
+    def __init__(self, base_dist, low, validate_args=None):
+        batch_shape = jax.lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(low))
+        self.base_dist = jax.tree.map(
+            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
+        )
+        print('__init__', batch_shape, self.base_dist.batch_shape, low)
+        (self.low,) = promote_shapes(low, shape=batch_shape)
+        self._support = constraints.greater_than_eq(cast(NumLike, low))
+        super().__init__(batch_shape, validate_args=validate_args)
+
+    @constraints.dependent_property(is_discrete=False, event_dim=0)
+    def support(self) -> Constraint:
+        return self._support
+
+    def log_prob(self, value:ArrayLike, intermediates:list[Any]|None=None):
+        assert isinstance(value, jnp.ndarray), value
+        if isinstance(self.base_dist, dist.MixtureSameFamily):
+            base_trunc = dist.LeftTruncatedDistribution(
+                    base_dist=self.base_dist._component_distribution,
+                    low=self.low)
+            comp_logp = base_trunc.log_prob(value[..., None])
+            mix_p = self.base_dist._mixing_distribution.probs
+            assert isinstance(mix_p, jnp.ndarray)
+            assert all(shape_ii == 1 for shape_ii in mix_p.shape[:-1])
+            rval = jax.nn.logsumexp(jnp.log(mix_p) + comp_logp, axis=-1)
+        else:
+            raise NotImplementedError(self.base_dist)
+        return rval
+
+
+@kl.dispatch(SymmetricBlendedLogNormal, LeftTruncatedMixtureSameFamily)
+def kl_divergence(p:SymmetricBlendedLogNormal,
+                  q:LeftTruncatedMixtureSameFamily) -> jnp.ndarray:  # noqa: F811
     return _kl_sbln_to_distribution(p, q)

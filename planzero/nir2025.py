@@ -229,7 +229,8 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
             ca_dist = SymmetricBlendedLogNormal.rolloff_relerr(
                 mu=ktco2e_ca,
                 rolloff=rolloff,
-                relerr=unc)
+                relerr=unc,
+                only_positive_support=False)
 
             pt_dists = []
 
@@ -241,13 +242,13 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                         mu=0,
                         rolloff=rolloff,
                         relerr=max(unc, 1.0),
-                        )
+                        only_positive_support=False)
                 else:
                     pt_dist = SymmetricBlendedLogNormal.rolloff_relerr(
                         mu=ktco2e_pt[idx_of_pt[pt]],
                         rolloff=rolloff,# * abs(ktco2e_pt[idx_of_pt[pt]]) / abs(ktco2e_ca) + eps,
                         relerr=unc,
-                        )
+                        only_positive_support=False)
                 pt_dists.append(pt_dist)
         else:
             # Case 2: sectors that cannot be negative
@@ -257,7 +258,8 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                 ca_dist = SymmetricBlendedLogNormal.rolloff_relerr(
                     mu=pos_ktco2e_ca,
                     rolloff=pos_ktco2e_ca * .1 + eps, # small -> one-sided dist
-                    relerr=unc)
+                    relerr=unc,
+                    only_positive_support=True)
             except Exception as e:
                 raise Exception(sector, ghg, ktco2e_ca, unc) from e
 
@@ -268,8 +270,8 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                 return SymmetricBlendedLogNormal.rolloff_relerr(
                     mu=.5 * eps,
                     rolloff=.01 * eps, # very little no negative mass
-                    relerr=.5
-                    )
+                    relerr=.5,
+                    only_positive_support=True)
 
             for pt in PT:
                 if pt == PT.XX:
@@ -294,7 +296,7 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                             mu=max(pt_nanmean_over_time, eps),
                             rolloff=max(pt_nanmean_over_time, eps) * .1, # small relative to mu -> one-sided dist
                             relerr=0.7, # uncertainty on order of mean
-                            )
+                            only_positive_support=True)
                 else:
                     try:
                         if ktco2e_pt[idx_of_pt[pt]] < eps:
@@ -304,8 +306,8 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                             pt_dist = SymmetricBlendedLogNormal.rolloff_relerr(
                                 mu=ktco2e_pt[idx_of_pt[pt]],
                                 rolloff=.1 * ktco2e_pt[idx_of_pt[pt]], # small relative to mu -> one-sided dist
-                                relerr=unc
-                                )
+                                relerr=unc,
+                                only_positive_support=True)
                     except Exception as e:
                         raise Exception(sector, ghg, pt, ktco2e_pt[idx_of_pt[pt]]) from e
                 pt_dists.append(pt_dist)
@@ -441,13 +443,14 @@ def ktCO2e_numpyro_dist_pt_ca_years(
     unc = np.maximum(unc, 0.01)
 
     if emissions_can_be_negative(sector, ghg):
+        only_positive_support = False
         mu_ca, rolloff_ca, relerr_ca, mu_pt, roll_pt, rel_pt\
                 = _ktCO2e_numpyro_dist_pt_ca_years_real(
                     ktco2e_ca,
                     ktco2e_pt,
                     unc)
-
     else:
+        only_positive_support = True
         mu_ca, rolloff_ca, relerr_ca, mu_pt, roll_pt, rel_pt\
                 = _ktCO2e_numpyro_dist_pt_ca_years_nonneg(
                     ktco2e_ca,
@@ -457,13 +460,15 @@ def ktCO2e_numpyro_dist_pt_ca_years(
     ca_dist = SymmetricBlendedLogNormal.rolloff_relerr(
         mu=mu_ca,
         rolloff=rolloff_ca,
-        relerr=relerr_ca)
+        relerr=relerr_ca,
+        only_positive_support=only_positive_support)
 
     pt_dists = {
         pt: SymmetricBlendedLogNormal.rolloff_relerr(
             mu=mu_pt[pp],
             rolloff=roll_pt[pp],
-            relerr=rel_pt[pp])
+            relerr=rel_pt[pp],
+            only_positive_support=only_positive_support)
         for pp, pt in enumerate(real_pts)
         }
 

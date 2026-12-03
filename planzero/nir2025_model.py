@@ -90,7 +90,9 @@ class NIR2025_ModelElement(NIR_ModelElement):
                 self.sector, self.ghg,
                 year_0=ws.year_0,
                 n_years=34)
+        # TODO: pass masks argument, store where the distributions are valid
         ws.dist.general[self.ca_key] = ws.mcmc_expand(ca_dist)
+        assert ws.dist.general[self.ca_key].base_dist.only_positive_support == ca_dist.only_positive_support
         for pt, key in self.pt_keys.items():
             ws.dist.general[key] = ws.mcmc_expand(pt_dists_by_pt[pt])
 
@@ -141,7 +143,8 @@ class Bypass_Sector_GHG_Observation(Sector_GHG_Observation):
 
     @property
     def version_id(self) -> VersionID:
-        return (1,)
+        return (2, # only_positive_support flag in use
+                )
 
     @access_annual(Sector_GHG_Observation._contributors, annual_shape=[])
     @define_annual(Sector_GHG_Observation.ktCO2e_ca, annual_shape=[], posterior_only=True)

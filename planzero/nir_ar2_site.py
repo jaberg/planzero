@@ -20,12 +20,6 @@ class LinearTrend_2024_12_31(SiteInference):
 
     def __init__(self):
         self.data_cutoff = datetime.date(year=2024, month=12, day=31)
-        # registry_name = (
-        #         f'StaticNormals_data-cutoff'
-        #         f'-{data_cutoff.year}'
-        #         f'-{data_cutoff.month}'
-        #         f'-{data_cutoff.day}'
-        #         '_lfy-2050')
         registry_name = 'LinearTrend_2024_12_31'
         scenario_model = LinearTrend_ScenarioModel(
                 data_cutoff=self.data_cutoff,

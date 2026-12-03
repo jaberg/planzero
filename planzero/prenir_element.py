@@ -2,6 +2,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dists
+from numpyro.distributions import kl as kl_mod
+from numpyro.distributions.truncated import LeftTruncatedDistribution
 
 from .enums import GHG, PT, IPCC_Sector
 from .nir2025 import (
@@ -26,8 +28,8 @@ from .scenario_model import (
 )
 from .sector_total_emissions_element import PseudoSector
 from .symmetric_blended_lognormal import (
+    LeftTruncatedMixtureSameFamily,
     SymmetricBlendedLogNormal,
-    kl_divergence_uniform_normal_mixture,
 )
 
 
@@ -113,7 +115,9 @@ class PreNIR_ModelElement(ModelElement):
 
     @property
     def version_id(self) -> VersionID:
-        return (1,)
+        return (#1,
+                2, # truncation & mixture model handling
+                )
 
     @property
     def prediction_year(self) -> int:
@@ -191,14 +195,16 @@ class PreNIR_ModelElement(ModelElement):
                         continue
                 nir_dist_all_years_key = nir_d[key.region]
                 nir_dist_all_years = ws.dist.general[nir_dist_all_years_key]
+                # TODO: retrieve where the distributions are valid
+                # see TODO nir2025_model.py:93
                 if (isinstance(nir_dist_all_years, dists.ExpandedDistribution)
                     and isinstance(nir_dist_all_years.base_dist, SymmetricBlendedLogNormal)):
                     base_dist = nir_dist_all_years.base_dist
                     _, one = base_dist.shape()
                     assert one == 1, base_dist.shape()
                     # only integer getitem is implemented
-                    nir_dist_1 = base_dist[nir_idx_of_prediction_year]
-                    nir_dist = nir_dist_1[0]
+                    nir_year_1 = base_dist[nir_idx_of_prediction_year]
+                    nir_year = nir_year_1[0]
                 else:
                     raise NotImplementedError(nir_dist_all_years)
 
@@ -226,12 +232,12 @@ class PreNIR_ModelElement(ModelElement):
 
                 if isinstance(pred_key, GeneralKey):
                     pred_dist = ws.dist.general[pred_key]
-                    prenir_score += self._helper(ws, key, weight, nir_dist, pred_dist)
+                    prenir_score += self._helper(ws, key, weight, nir_year, pred_dist)
                 elif isinstance(pred_key, AnnualKey):
                     pred_dist = ws.dist.annual[pred_key]
 
                     # assigns ws.val.general[key] = kl
-                    prenir_score += self._helper(ws, key, weight, nir_dist, pred_dist)
+                    prenir_score += self._helper(ws, key, weight, nir_year, pred_dist)
                 else:
                     raise NotImplementedError(pred_key)
 
@@ -239,7 +245,7 @@ class PreNIR_ModelElement(ModelElement):
         else:
             raise NotImplementedError(ws.phase)
 
-    def _helper(self, ws, key, weight, nir_dist, pred_dist):
+    def _helper(self, ws, key, weight, nir_year, pred_dist):
         model_years = ws.val.general[years_key]
         match_mask = model_years == self.prediction_year
         if jnp.any(match_mask):
@@ -247,44 +253,61 @@ class PreNIR_ModelElement(ModelElement):
         else:
             raise NotImplementedError(self.prediction_year)
 
+        assert len(pred_dist._batch_shape) >= 2
+        assert pred_dist._batch_shape[0] == ws.comp.model.n_posterior_years
+        assert pred_dist._batch_shape[-1] == ws.n_mcmc
+
+        # Exact SBLN-vs-distribution KL. Interpret the per-MCMC prediction
+        # draws as n_mcmc equally-weighted mixture components with scalar
+        # batch shape, matching the Normal-mixture PreNIR semantics.
+        def _slice_param(x):
+            if hasattr(x, 'ndim') and x.ndim > 0 and x.shape[0] == model_years.shape[0]:
+                return x[model_idx_of_prediction_year]
+            return x
         if isinstance(pred_dist, dists.Normal):
-            pred_mu = pred_dist.loc
-            pred_sigma_pt = pred_dist.scale
-            mu_pred_year = pred_mu[model_idx_of_prediction_year]
-            sigma_pred_year = pred_sigma_pt[model_idx_of_prediction_year]
-            assert mu_pred_year.shape == (ws.n_mcmc,)
-            assert sigma_pred_year.shape == (ws.n_mcmc,)
-            assert nir_dist.shape() == ()
-            kl = kl_divergence_uniform_normal_mixture(
-                    nir_dist,
-                    q_mu=mu_pred_year,
-                    q_sigma=sigma_pred_year)
-        elif isinstance(pred_dist, (
-                dists.Gamma,
-                dists.truncated.LeftTruncatedDistribution)):
-            # Exact SBLN-vs-distribution KL. Interpret the per-MCMC prediction
-            # draws as n_mcmc equally-weighted mixture components with scalar
-            # batch shape, matching the Normal-mixture PreNIR semantics.
-            from numpyro.distributions import kl as kl_mod
-            def _slice_param(x):
-                if hasattr(x, 'ndim') and x.ndim > 0 and x.shape[0] == model_years.shape[0]:
-                    return x[model_idx_of_prediction_year]
-                return x
-            pred_year = jax.tree_util.tree_map(_slice_param, pred_dist)
-            assert pred_year._batch_shape[0] == ws.n_posterior_years
-            pred_year._batch_shape = pred_dist.batch_shape[1:]
-            # pred_year has batch shape (n_mcmc,): interpret as n_mcmc
-            # equally-weighted mixture components. SBLN KL dispatch handles
-            # this as a uniform mixture over the trailing component axis.
-            assert nir_dist.shape() == ()
-            kl = kl_mod.kl_divergence(nir_dist, pred_year)
+            base_year = jax.tree_util.tree_map(_slice_param, pred_dist)
+            base_year._batch_shape = pred_dist.batch_shape[1:]
+
+            mix_year = dists.MixtureSameFamily(
+                    mixing_distribution=dists.Categorical(
+                        probs=jnp.full(fill_value=1.0 / ws.n_mcmc,
+                                       shape=(ws.n_mcmc,))),
+                    component_distribution=base_year)
+            pred_year = mix_year
+        elif isinstance(pred_dist, LeftTruncatedDistribution):
+            base_year = jax.tree_util.tree_map(_slice_param, pred_dist.base_dist)
+            base_year._batch_shape = pred_dist.batch_shape[1:]
+
+            mix_year = dists.MixtureSameFamily(
+                    mixing_distribution=dists.Categorical(
+                        probs=jnp.full(fill_value=1.0 / ws.n_mcmc,
+                                       shape=(ws.n_mcmc,))),
+                    component_distribution=base_year)
+
+            # low's shape has been expanded to match pred_dist.shape by numpyro
+            # but we're counting on it broadcasting on the first dimension (years)
+            # and on the last dimension (mcmc samples)
+            assert isinstance(pred_dist.low, (np.ndarray, jnp.ndarray)), pred_dist.low
+            assert pred_dist.low.shape[0] == 1
+            assert pred_dist.low.shape[-1] == 1
+            pred_year = LeftTruncatedMixtureSameFamily(
+                    base_dist=mix_year,
+                    low=pred_dist.low[0, ..., 0])
         else:
             raise NotImplementedError(pred_dist)
 
-        assert jnp.isfinite(kl), (key, pred_dist)
-        assert kl.shape == ()
-        assert weight.shape == ()
-        assert float(kl) >= 0
-        assert float(weight) >= 0
-        ws.val.general[key] = kl
-        return kl * weight
+        assert nir_year.shape() == ()
+        assert pred_year.shape() == ()
+        kl = kl_mod.kl_divergence(nir_year, pred_year)
+
+        try:
+            assert jnp.isfinite(kl), (key, pred_dist)
+            assert kl.shape == ()
+            assert weight.shape == ()
+            assert float(kl) >= 0
+            assert float(weight) >= 0
+            ws.val.general[key] = kl
+            return kl * weight
+        except:
+            breakpoint()
+            raise

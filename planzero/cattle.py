@@ -24,7 +24,6 @@ from .sc_3210013001 import (
     Livestock_nonsums,
     number_of_cattle_by_class_and_farm_type_combined_surveys,
 )
-from .symmetric_blended_lognormal import kl_divergence_uniform_normal_mixture
 from .ureg import u
 
 feature_mask_by_farmtype = {
@@ -571,7 +570,8 @@ class Bovaer_Production_Emission_Factors(Barrier):
                 carry['bovaer_production_emission_factor'])
 
 
-class Cattle_Enteric_Emission_Rates_NIR2025_Bovaer(Barrier):
+if 0:
+  class Cattle_Enteric_Emission_Rates_NIR2025_Bovaer(Barrier):
     """Assume cattle produce methane (less-so if they are fed Bovaer).
 
     Defines one emission factor time series per livestock type.

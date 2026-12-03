@@ -2,11 +2,12 @@ import jax
 import jax.numpy as jnp
 import jax.random as jrandom
 import numpyro.distributions as dist
+from numpyro.distributions import kl as kl_mod
 
 from .symmetric_blended_lognormal import (
+    LeftTruncatedMixtureSameFamily,
     SymmetricBlendedLogNormal,
-    kl_divergence_uniform_normal_mixture,
-    kl_P_SBLN_Q_uniform_normal_mixture,
+    _kl_sbln_to_distribution,
 )
 
 
@@ -30,8 +31,8 @@ def test_kl_zero_for_perfect_normal_fit():
     p = SymmetricBlendedLogNormal(
             mu=0, scale_neg=.1, scale_norm=1.0, scale_pos=.1,
             transition_rate=1.0, norm_dominance=10.0, deadzone=1)
-    kl = kl_divergence_uniform_normal_mixture(
-            p, q_mu=jnp.array([0.0]), q_sigma=jnp.array([1.0]))
+    kl = kl_mod.kl_divergence(p, dist.Normal(loc=jnp.array(0.0),
+                                             scale=jnp.array(1.0)))
     assert jnp.all(jnp.isfinite(kl))
     assert float(kl) < 1e-6, kl
 
@@ -48,9 +49,9 @@ def test_kl_finite_and_positive():
                 mu=mu, rolloff=rolloff, relerr=relerr)
         q_mu = jnp.array([mu, mu - rolloff, mu + rolloff], dtype=jnp.float64)
         q_sigma = jnp.array([relerr * abs(mu) + 1, 10.0, 10.0])
-        kl = kl_divergence_uniform_normal_mixture(p, q_mu, q_sigma)
+        kl = kl_mod.kl_divergence(p, dist.Normal(q_mu, q_sigma))
         assert jnp.all(jnp.isfinite(kl)), (mu, kl)
-        assert float(kl) >= 0, (mu, kl)
+        assert jnp.all(kl >= 0), (mu, kl)
 
 
 def test_kl_converges_with_quadrature_order():
@@ -58,14 +59,15 @@ def test_kl_converges_with_quadrature_order():
             mu=50, rolloff=5, relerr=.2)
     q_mu = jnp.array([30.0, 50.0, 70.0, 90.0])
     q_sigma = jnp.array([1.0, 12.0, 12.0, 120.0])
-    kl_16 = kl_divergence_uniform_normal_mixture(p, q_mu, q_sigma, n_quad=16)
-    kl_32 = kl_divergence_uniform_normal_mixture(p, q_mu, q_sigma, n_quad=32)
-    kl_64 = kl_divergence_uniform_normal_mixture(p, q_mu, q_sigma, n_quad=64)
-    kl_128 = kl_divergence_uniform_normal_mixture(p, q_mu, q_sigma, n_quad=128)
+    q = dist.Normal(q_mu, q_sigma)
+    kl_16 = _kl_sbln_to_distribution(p, q, n_quad=16)
+    kl_32 = _kl_sbln_to_distribution(p, q, n_quad=32)
+    kl_64 = _kl_sbln_to_distribution(p, q, n_quad=64)
+    kl_128 = _kl_sbln_to_distribution(p, q, n_quad=128)
     assert bool(jnp.all(jnp.isfinite(jnp.stack([kl_32, kl_64, kl_128]))))
-    assert float(jnp.abs(kl_64 - kl_128)) < 1e-11, (kl_64, kl_128)
-    assert float(jnp.abs(kl_32 - kl_64)) < 1e-10, (kl_32, kl_64)
-    assert float(jnp.abs(kl_16 - kl_32)) < 1e-8, (kl_16, kl_32)
+    assert jnp.max(jnp.abs(kl_64 - kl_128)) < 1e-11, (kl_64, kl_128)
+    assert jnp.max(jnp.abs(kl_32 - kl_64)) < 1e-10, (kl_32, kl_64)
+    assert jnp.max(jnp.abs(kl_16 - kl_32)) < 1e-8, (kl_16, kl_32)
 
 
 def test_kl_agrees_with_monte_carlo():
@@ -76,18 +78,46 @@ def test_kl_agrees_with_monte_carlo():
     q_mu = jnp.array([15.0, 30.0, 45.0])
     q_sigma = jnp.array([16.0, 16.0, 16.0])
 
-    kl_q = kl_divergence_uniform_normal_mixture(p, q_mu, q_sigma, n_quad=128)
+    kl_q = _kl_sbln_to_distribution(
+            p,
+            dist.Normal(q_mu, q_sigma),
+            n_quad=128)
+
+    x = p.sample(rng_key, sample_shape=(1_000_000,))
+    log_p = p.log_prob(x)
+    log_q = dist.Normal(q_mu[:, None], q_sigma[:, None]).log_prob(x)
+    kl_mc = (log_p - log_q).mean(axis=1)
+
+    for kl in [kl_q]:
+        assert jnp.all(jnp.isfinite(kl)) and jnp.all(jnp.isfinite(kl_mc))
+        assert jnp.max(jnp.abs(kl - kl_mc)) < 0.02, (kl, kl_mc)
+
+
+def test_kl_agrees_with_monte_carlo_mixture():
+
+    rng_key = jrandom.key(1234)
+    p = SymmetricBlendedLogNormal.rolloff_relerr(
+            mu=30, rolloff=3, relerr=.2)
+    q_mu = jnp.array([15.0, 30.0, 45.0])
+    q_sigma = jnp.array([16.0, 16.0, 16.0])
+
+    kl_q = _kl_sbln_to_distribution(
+            p,
+            dist.MixtureSameFamily(
+                mixing_distribution=dist.Categorical(jnp.array([1/3, 1/3, 1/3])),
+                component_distribution=dist.Normal(q_mu, q_sigma)),
+            n_quad=128)
 
     x = p.sample(rng_key, sample_shape=(1_000_000,))
     log_p = p.log_prob(x)
     M, = q_mu.shape
     log_q = dist.Normal(q_mu[:, None], q_sigma[:, None]).log_prob(x)
     log_q = jax.nn.logsumexp(log_q, axis=0) - jnp.log(M)
-    kl_mc = (log_p - log_q).mean()
+    kl_mc = (log_p - log_q).mean(axis=0)
 
     for kl in [kl_q]:
-        assert jnp.isfinite(kl) and jnp.isfinite(kl_mc)
-        assert float(jnp.abs(kl - kl_mc)) < 0.02, (kl, kl_mc)
+        assert jnp.all(jnp.isfinite(kl)) and jnp.all(jnp.isfinite(kl_mc))
+        assert jnp.max(jnp.abs(kl - kl_mc)) < 0.02, (kl, kl_mc)
         assert 1.85 < kl < 1.86
 
 
@@ -177,11 +207,6 @@ def test_kl_nonneg():
                58.90269895388872, 66.14491931415905, 49.38594205502274,
                59.42183291737354, 58.661937495275765]
 
-    p = SymmetricBlendedLogNormal.rolloff_relerr(
-            mu=10,
-            rolloff=200,
-            relerr=1.0)
-
     p = SymmetricBlendedLogNormal(
         mu=11.731597900390625,
         scale_neg=2.3606059551239014,
@@ -192,12 +217,12 @@ def test_kl_nonneg():
         deadzone=0.0011731598060578108,
         )
     for n_quad in [16, 32, 64, 128]:
-        kl = kl_P_SBLN_Q_uniform_normal_mixture(
+        kl = _kl_sbln_to_distribution(
                 p,
-                jnp.array(q_mu)[:10],
-                jnp.array(q_sigma)[:10],
-                n_quad=n_quad,
-                clip=False)
+                dist.MixtureSameFamily(
+                    mixing_distribution=dist.Categorical(logits=jnp.zeros(10)),
+                    component_distribution=dist.Normal(jnp.array(q_mu)[:10], jnp.array(q_sigma)[:10])),
+                n_quad=n_quad)
         assert 5.04 < kl < 5.053
 
 
@@ -232,7 +257,8 @@ def test_only_positive_support_no_negative_mass():
     p = SymmetricBlendedLogNormal(
             mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
             transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
-            only_positive_support=True)
+            only_positive_support=True,
+            validate_args=False)  # we know they're going to be invalid
     samples = p.sample(jrandom.key(0), sample_shape=(100_000,))
     assert bool(jnp.all(samples >= 0))
     assert float(p.log_prob(jnp.array(-1.0))) == float('-inf')
@@ -309,24 +335,36 @@ def test_kl_only_positive_support_matches_monte_carlo_gamma():
 
 
 def test_kl_only_positive_support_batched_q_mixture_semantics():
+    # scalar p
     p = SymmetricBlendedLogNormal(
             mu=1.0, scale_neg=.1, scale_norm=.3, scale_pos=.1,
             transition_rate=10.0, norm_dominance=10.0, deadzone=.1,
             only_positive_support=True)
+    # q: vector of truncated
     loc = jnp.array([0.8, 1.0, 1.2, 1.4], dtype=jnp.float64)
     scale = jnp.array([0.2, 0.25, 0.3, 0.35], dtype=jnp.float64)
-    q = dist.TruncatedNormal(loc=loc, scale=scale, low=0.0)
-    kl_q = dist.kl_divergence(p, q)
-    assert kl_q.shape == ()
+    qv = dist.TruncatedNormal(loc=loc, scale=scale, low=0.0)
+    kl_qv = dist.kl_divergence(p, qv)
+    assert kl_qv.shape == (4,)
+    assert jnp.all(jnp.isfinite(kl_qv))
+
+    qm = LeftTruncatedMixtureSameFamily(
+            dist.MixtureSameFamily(
+                mixing_distribution=dist.Categorical(
+                    probs=jnp.full(fill_value=1.0 / 4, shape=(4,))),
+                component_distribution=dist.Normal(loc=loc, scale=scale)),
+            low=0.0)
+    kl_qm = dist.kl_divergence(p, qm)
+    assert kl_qm.shape == ()
 
     samples = p.sample(jrandom.key(5), sample_shape=(200_000,))
     log_p = p.log_prob(samples)
-    log_q_components = jax.vmap(lambda x: q.log_prob(x))(samples)
+    log_q_components = jax.vmap(lambda x: qv.log_prob(x))(samples)
     log_q_mix = jax.nn.logsumexp(log_q_components, axis=1) - jnp.log(loc.shape[0])
     kl_mc = jnp.mean(log_p - log_q_mix)
-    assert jnp.isfinite(kl_q)
-    assert float(kl_q) >= 0
-    assert float(jnp.abs(kl_q - kl_mc)) < 0.03, (kl_q, kl_mc)
+    assert jnp.isfinite(kl_qm)
+    assert float(kl_qm) >= 0
+    assert float(jnp.abs(kl_qm - kl_mc)) < 0.03, (kl_qm, kl_mc)
 
 
 def test_kl_real_support_p_positive_support_q_is_inf():
@@ -338,8 +376,7 @@ def test_kl_real_support_p_positive_support_q_is_inf():
     assert float(jnp.exp(p._get_log_weights())[0]) > 0
     q = dist.TruncatedNormal(loc=0.5, scale=0.3, low=0.0)
     kl_q = dist.kl_divergence(p, q)
-    assert bool(jnp.isinf(kl_q))
-    assert float(kl_q) > 0
+    assert bool(jnp.isinf(kl_q)), kl_q
 
 
 def test_kl_dispatches_for_positive_support_distributions():
@@ -350,8 +387,10 @@ def test_kl_dispatches_for_positive_support_distributions():
 
     qn = dist.Normal(1.0, 0.4)
     kl_n = dist.kl_divergence(p, qn)
-    kl_n_ref = kl_divergence_uniform_normal_mixture(
-            p, q_mu=jnp.array([1.0]), q_sigma=jnp.array([0.4]), n_quad=32)
+    kl_n_ref = _kl_sbln_to_distribution(
+            p,
+            dist.Normal(1.0, 0.4),
+            n_quad=32)
     assert jnp.isfinite(kl_n)
     assert float(kl_n) >= 0
     assert jnp.allclose(kl_n, kl_n_ref, atol=1e-6)
@@ -385,22 +424,41 @@ def test_only_positive_support_kl_converges_with_n_quad():
     assert float(jnp.abs(k32 - k64)) < 5e-4, (k32, k64)
 
 
-def test_approximately_how_its_called_from_prenir_element():
-    foo = dist.Normal(loc=jnp.ones((61, 500)), scale=jnp.ones((61, 500)))
-    pred_dist = pred_year = dist.LeftTruncatedDistribution(
-            base_dist=foo,
-            low=0.0)
+def test_ideal_call_from_prenir():
+    n_mcmc = 123
     model_years = jnp.arange(1990, 1990 + 61)
     model_idx_of_prediction_year = 34
+
+    pred_dist = dist.LeftTruncatedDistribution(
+            dist.Normal(loc=jnp.ones((61, n_mcmc)), scale=jnp.ones((61, n_mcmc))),
+            low=0)
 
     def _slice_param(x):
         if hasattr(x, 'ndim') and x.ndim > 0 and x.shape[0] == model_years.shape[0]:
             return x[model_idx_of_prediction_year]
         return x
-    pred_year = jax.tree_util.tree_map(_slice_param, pred_dist)
-    pred_year._batch_shape = pred_dist.batch_shape[1:]
+    base_year = jax.tree_util.tree_map(_slice_param, pred_dist.base_dist)
+    base_year._batch_shape = pred_dist.batch_shape[1:]
+    print('base_year batch shape', base_year.batch_shape)
 
-    nir_dist = SymmetricBlendedLogNormal(
+    mix_year = dist.MixtureSameFamily(
+            mixing_distribution=dist.Categorical(
+                probs=jnp.full(fill_value=1.0 / n_mcmc,
+                               shape=(n_mcmc,))),
+            component_distribution=base_year)
+    print('mix_year batch shape', mix_year.batch_shape)
+
+    # low's shape has been expanded to match pred_dist.shape by numpyro
+    # but we're counting on it broadcasting on the first dimension (years)
+    # and on the last dimension (mcmc samples)
+    assert pred_dist.low.shape[0] == 1
+    assert pred_dist.low.shape[-1] == 1
+    pred_year = LeftTruncatedMixtureSameFamily(
+            base_dist=mix_year,
+            low=pred_dist.low[0, ..., 0])
+    print('pred_year batch shape', pred_year.batch_shape)
+
+    nir_year = SymmetricBlendedLogNormal(
             mu=1.0,
             scale_neg=.1,
             scale_norm=.3,
@@ -409,11 +467,6 @@ def test_approximately_how_its_called_from_prenir_element():
             norm_dominance=10.0,
             deadzone=.1,
             only_positive_support=False)
-    assert nir_dist.shape() == ()
-    from numpyro.distributions import kl as kl_mod
-    print(pred_year)
-    print(pred_year.base_dist)
-    print(pred_year.base_dist.loc.shape)
-    print(pred_year.base_dist.scale.shape)
-    kl = kl_mod.kl_divergence(nir_dist, pred_year)
+    assert nir_year.shape() == ()
+    kl = kl_mod.kl_divergence(nir_year, pred_year)
     assert kl.shape == ()
