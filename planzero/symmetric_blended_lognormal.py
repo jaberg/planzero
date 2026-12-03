@@ -406,7 +406,6 @@ def _kl_sbln_to_distribution(p: SymmetricBlendedLogNormal,
                              n_quad: int = 32) -> jnp.ndarray: # broadcast of p and q batch_shape
     v_nodes, v_weights = _gauss_hermite(n_quad)
     batch_shape = jax.lax.broadcast_shapes(p.batch_shape, q.batch_shape)
-    print(batch_shape, p.batch_shape, q.batch_shape)
     nodes = v_nodes.reshape((n_quad,) + (1,) * len(batch_shape))
     weights_arr = v_weights.reshape((n_quad,) + (1,) * len(batch_shape))
 
@@ -518,7 +517,6 @@ class LeftTruncatedMixtureSameFamily(Distribution):
         self.base_dist = jax.tree.map(
             lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
         )
-        print('__init__', batch_shape, self.base_dist.batch_shape, low)
         (self.low,) = promote_shapes(low, shape=batch_shape)
         self._support = constraints.greater_than_eq(cast(NumLike, low))
         super().__init__(batch_shape, validate_args=validate_args)

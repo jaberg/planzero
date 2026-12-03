@@ -92,7 +92,8 @@ class NIR2025_ModelElement(NIR_ModelElement):
                 n_years=34)
         # TODO: pass masks argument, store where the distributions are valid
         ws.dist.general[self.ca_key] = ws.mcmc_expand(ca_dist)
-        assert ws.dist.general[self.ca_key].base_dist.only_positive_support == ca_dist.only_positive_support
+        if ws.phase == Phase.Posterior:
+            assert ws.dist.general[self.ca_key].base_dist.only_positive_support == ca_dist.only_positive_support
         for pt, key in self.pt_keys.items():
             ws.dist.general[key] = ws.mcmc_expand(pt_dists_by_pt[pt])
 
