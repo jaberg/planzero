@@ -346,9 +346,7 @@ def _ktCO2e_numpyro_dist_pt_ca_years_nonneg(
     n_real_pts, _ = ktco2e_pt.shape
 
     assert ktco2e_ca.min() >= 0
-
-    mu_ca = np.maximum(ktco2e_ca, 0)
-    #small_scale = np.maximum(mu_ca.max() / 1000, 1 / n_real_pts)
+    mu_ca = ktco2e_ca
     mu_pt_w_nan = np.maximum(ktco2e_pt, 0)
 
     # assign entirely nan rows to be near-zero
@@ -361,16 +359,19 @@ def _ktCO2e_numpyro_dist_pt_ca_years_nonneg(
 
     # default rel_pt to match national unc coefficient
     rel_pt = np.full_like(ktco2e_pt, fill_value=unc)
-    rel_pt[np.isnan(nanmean_over_time)] = 250 / 100
-    rel_pt[~np.isfinite(mu_pt_w_nan)] = 50 / 100
+    rel_pt[np.isnan(nanmean_over_time)] *= 10 # heuristic
+    rel_pt[~np.isfinite(mu_pt_w_nan)] *= 3 # heuristic
     assert np.all(np.isfinite(mu_pt))
 
-    # minimum uncertainty for Nunavut for years prior to creation
+    # heuristic: small uncertainty for Nunavut row for years prior to creation
     rel_pt[idx_of_pt[PT.NU]][:idx_of_year[1999]] = 0.01
 
     # 1000 ktCO2e rolloff at e.g. 1% uncertainty means that
     # 1000 * 1% = 10 ktCO2e is the scale on the normal in the SBLN
-    rolloff_ca = np.full_like(mu_ca, fill_value=1000)
+    # However, uncertainty in several areas ranges from 100-1000%.
+    # values with large uncertainty are typically small. So both the scale
+    # and the uncertainty must be incorporated into a heuristic for rolloff.
+    rolloff_ca = np.full_like(mu_ca, fill_value=0.1 * np.maximum(10, ktco2e_ca[-10:].max()))
     roll_pt = np.full_like(mu_pt, fill_value=rolloff_ca)
 
     return mu_ca, rolloff_ca, unc, mu_pt, roll_pt, rel_pt

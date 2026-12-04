@@ -57,8 +57,9 @@ class NIR2025_ModelElement(NIR_ModelElement):
         # are used to train other model elements, so this version
         # should be changed when the values change.
         return (#2,
-                3, # new def of ktCO2e_numpyro_dist_pt_ca_years fn
-                3.1, # more tuning of ^^
+                #3, # new def of ktCO2e_numpyro_dist_pt_ca_years fn
+                #3.1, # more tuning of ^^
+                3.2, # more tuning of ^^
                 )
 
     @varkey_property()
