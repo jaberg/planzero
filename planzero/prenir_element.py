@@ -116,7 +116,8 @@ class PreNIR_ModelElement(ModelElement):
     @property
     def version_id(self) -> VersionID:
         return (#1,
-                2, # truncation & mixture model handling
+                #2, # truncation & mixture model handling
+                3, # short-circuit skips missing data
                 )
 
     @property
@@ -172,6 +173,12 @@ class PreNIR_ModelElement(ModelElement):
             # don't access the values to avoid sampling and slowing down MCMC
             pass
         elif ws.phase == Phase.Posterior:
+            if self.nir_year == 2025 and self.months_ahead == 4:
+                # hack - look up here which (sector, gas, region) to include
+                # proper would be to do it in NIR2025_ModelElement
+                arr_pt, _ = ktCO2e_dense_w_nan()
+            else:
+                raise NotImplementedError()
             prenir_score = jnp.zeros(())
             weights = abs_ktCO2e_weights(self.prediction_year)
             nir_years = ws.val.general[self.nir_years_key]
@@ -183,6 +190,19 @@ class PreNIR_ModelElement(ModelElement):
                 raise NotImplementedError(self.prediction_year, nir_years)
 
             for key in self.kl_keys.values():
+                # short circuit if we have no NIR2025 data for this
+                # (sector, ghg, region)
+                # combination. The heuristically estimated distributions
+                # are not good enough.
+                if isinstance(key.region, PT):
+                    region_idx = idx_of_pt[key.region]
+                    sector_idx = idx_of_sector[key.sector]
+                    ghg_idx = idx_of_ghg[key.ghg]
+                    ktCO2e_2023 = arr_pt[sector_idx, ghg_idx, region_idx, -1]
+                    if np.isnan(ktCO2e_2023):
+                        ws.val.general[key] = jnp.zeros(())
+                        continue
+
                 assert isinstance(key.sector, IPCC_Sector)
                 assert key.ghg is not None
                 try:
@@ -232,14 +252,17 @@ class PreNIR_ModelElement(ModelElement):
 
                 if isinstance(pred_key, GeneralKey):
                     pred_dist = ws.dist.general[pred_key]
-                    prenir_score += self._helper(ws, key, weight, nir_year, pred_dist)
                 elif isinstance(pred_key, AnnualKey):
                     pred_dist = ws.dist.annual[pred_key]
-
-                    # assigns ws.val.general[key] = kl
-                    prenir_score += self._helper(ws, key, weight, nir_year, pred_dist)
                 else:
                     raise NotImplementedError(pred_key)
+                helper_contrib = self._helper(ws, key, weight, nir_year, pred_dist)
+                # there's nothing special about 1, but it is not expected that any model
+                # is so bad that it's weighted KL is larger. Typically this is a
+                # symptom of a modelling error.
+                assert jnp.max(helper_contrib) <= 1, (
+                    prenir_score, helper_contrib, key.sector, key.ghg, key.region)
+                prenir_score += helper_contrib
 
             ws.val.general[self.prenir_score_key] = prenir_score
         else:

@@ -347,32 +347,31 @@ def _ktCO2e_numpyro_dist_pt_ca_years_nonneg(
 
     assert ktco2e_ca.min() >= 0
 
-    # shift zeros to small positive numbers
-    mu_ca = np.maximum(ktco2e_ca, 1)
-
-    small_scale = np.maximum(mu_ca.max() / 1000, 1 / n_real_pts)
-    mu_pt_w_nan = np.maximum(ktco2e_pt, small_scale)
-    rel_pt = np.full_like(mu_pt_w_nan, unc)
+    mu_ca = np.maximum(ktco2e_ca, 0)
+    #small_scale = np.maximum(mu_ca.max() / 1000, 1 / n_real_pts)
+    mu_pt_w_nan = np.maximum(ktco2e_pt, 0)
 
     # assign entirely nan rows to be near-zero
-    nanmean_over_time = np.nanmean(mu_pt_w_nan, axis=1)  # (13,)
-    mu_pt_w_nan[np.isnan(nanmean_over_time)] = small_scale
-    rel_pt[np.isnan(nanmean_over_time)] = 10  # 1000% uncertainty
-
+    nanmean_over_time = np.nanmean(ktco2e_pt, axis=1)  # (13,)
+    mu_pt_w_nan[np.isnan(nanmean_over_time)] = 0
     # fill in remaining nan elements
     mu_pt = np.where(np.isfinite(mu_pt_w_nan),
                      mu_pt_w_nan,
                      nanmean_over_time[:, None])
-    rel_pt[~np.isfinite(mu_pt_w_nan)] = 2 # 200% uncertainty
+
+    # default rel_pt to match national unc coefficient
+    rel_pt = np.full_like(ktco2e_pt, fill_value=unc)
+    rel_pt[np.isnan(nanmean_over_time)] = 250 / 100
+    rel_pt[~np.isfinite(mu_pt_w_nan)] = 50 / 100
+    assert np.all(np.isfinite(mu_pt))
 
     # minimum uncertainty for Nunavut for years prior to creation
     rel_pt[idx_of_pt[PT.NU]][:idx_of_year[1999]] = 0.01
 
-    assert np.all(np.isfinite(mu_pt))
-
-    # make these distributions nearly log-normal
-    rolloff_ca = mu_ca / 1000
-    roll_pt = mu_pt / 1000
+    # 1000 ktCO2e rolloff at e.g. 1% uncertainty means that
+    # 1000 * 1% = 10 ktCO2e is the scale on the normal in the SBLN
+    rolloff_ca = np.full_like(mu_ca, fill_value=1000)
+    roll_pt = np.full_like(mu_pt, fill_value=rolloff_ca)
 
     return mu_ca, rolloff_ca, unc, mu_pt, roll_pt, rel_pt
 

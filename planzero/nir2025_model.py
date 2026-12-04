@@ -58,6 +58,7 @@ class NIR2025_ModelElement(NIR_ModelElement):
         # should be changed when the values change.
         return (#2,
                 3, # new def of ktCO2e_numpyro_dist_pt_ca_years fn
+                3.1, # more tuning of ^^
                 )
 
     @varkey_property()

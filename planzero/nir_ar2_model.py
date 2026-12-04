@@ -79,7 +79,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
     def version_id(self):
         # v4: nonnegative sector-gas emissions are reported as
         # TruncatedNormal(..., low=0) rather than Normal.
-        return (4,
+        # v5: raised empirical prior variance floor by several orders of magnitude
+        return (5,
                 self.sigma_g_coef,
                 )
 
@@ -161,6 +162,10 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         relative_pt_scale = []
         assert isinstance(pt_var, np.ndarray)
         assert isinstance(pt_mean, np.ndarray)
+
+        # don't normalize anything smaller than this
+        min_scale_ktCO2e = 10
+
         for pt_var_ii, pt_mean_ii in zip(pt_var, pt_mean):
             if np.isfinite(pt_mean_ii):
                 relative_pt_mean.append(pt_mean_ii)
@@ -171,9 +176,9 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 
             if np.isfinite(pt_var_ii):
                 relative_pt_scale.append(
-                        np.sqrt(1e-12 + pt_var_ii + variance_baseline))
+                        np.sqrt(min_scale_ktCO2e ** 2 + pt_var_ii + variance_baseline))
             else:
-                relative_pt_scale.append(1e-12 + variance_baseline)
+                relative_pt_scale.append(min_scale_ktCO2e ** 2 + variance_baseline)
 
         jnp_rel_pt_loc = jnp.array(relative_pt_mean, dtype=jnp.float64).reshape(
                 (n_regions,) + ws.mcmc_broadcast_shape)
