@@ -72,13 +72,14 @@ class NIR_ModelElement(ModelElement):
 
 class Sector_GHG_Observation(ModelElement):
     """
-    Predict emissions from a single (sector, ghg) pair across provinces
+    Predict emissions associated with a single (sector, ghg) pair
+    by summing over emissions from provinces and territories
     """
 
     sector:IPCC_Sector
     ghg:GHG
     ktCO2e_pt_contributors:dict[PT, list[AnnualKey]]
-    ktCO2e_ca_contributors:dict[str, list[AnnualKey]]
+    ktCO2e_ca_contributors:dict[str, list[AnnualKey]] # the str key here will just be "ca"
     _nir_ca_key:GeneralKey
     _nir_pt_keys:dict[PT, GeneralKey]
     fit_to_data:bool
@@ -228,6 +229,7 @@ class Sector_GHG_Observation(ModelElement):
             else:
                 raise NotImplementedError()
 
+        assert len(self.ktCO2e_ca_contributors) == 1
         ws.dist.annual[self.ktCO2e_ca] = self._aggregate_contributors(
                 self.ktCO2e_ca_contributors['ca'], ws)
 
@@ -298,8 +300,9 @@ class Sector_Sum_Over_GHG(ModelElement):
                 ws.val.annual[key] = custom_sum(
                         ws.val.annual[ikey] for ikey in self.ktCO2e_pt_contributors[pt])
 
+            assert len(self.ktCO2e_ca_contributors) == 1
             ws.val.annual[self.ktCO2e_ca] = custom_sum(
-                    ws.val.annual[key] for key in self.ktCO2e_pt.values())
+                    ws.val.annual[key] for key in self.ktCO2e_ca_contributors['ca'])
 
 
 class Sum_Over_Sectors(ModelElement):

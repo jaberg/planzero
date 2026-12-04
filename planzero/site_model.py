@@ -59,11 +59,15 @@ class SiteModelSummaryStats:
     # to determine which GHGs to show
     GHGs_for_sector: dict[IPCC_Sector, list[GHG]]
 
-    all_sector_echart_ktCO2e: dict[
+    national_by_sector_ktCO2e: dict[
             IPCC_Sector|PseudoSector, AnnualTimeSeriesStats]
 
-    # sector -> ghg (None means all GHGs) -> region
-    per_sector_echart_ktCO2e: dict[
+    national_by_sector_ghg_ktCO2e: dict[
+            IPCC_Sector|PseudoSector,
+            dict[GHG, AnnualTimeSeriesStats]]
+
+    # sector -> ghg (None means all GHGs) -> region (PseudoRegion means all regions)
+    regional_ktCO2e: dict[
             IPCC_Sector,
             dict[GHG|None, dict[PT|PseudoRegion, AnnualTimeSeriesStats]]]
 
@@ -85,7 +89,7 @@ class SiteModelSummaryStats:
 
     @property
     def predicted_emissions_2050_ktCO2e(self) -> None|ScalarStats:
-        total = self.all_sector_echart_ktCO2e.get(
+        total = self.national_by_sector_ktCO2e.get(
                 PseudoSector.Total_without_LULUCF)
         if total is None:
             return None
@@ -220,7 +224,7 @@ def _p_net_zero_2050(
     return float(np.mean(np.asarray(total_ems)[idx_2050] < 0))
 
 
-def _all_sector_echart_stats(
+def _national_by_sector_stats(
         scenario_model:NIR_ScenarioModel,
         comp:Computation,
         years:np.ndarray,
@@ -229,6 +233,18 @@ def _all_sector_echart_stats(
     return {
             sector: _annual_stats_from_sample(sample, years)
             for sector, sample in samples.items()}
+
+def _national_by_sector_ghg_stats(
+        scenario_model:NIR_ScenarioModel,
+        comp:Computation,
+        years:np.ndarray,
+        ) -> dict[IPCC_Sector|PseudoSector, dict[GHG, AnnualTimeSeriesStats]]:
+    rval = {}
+    for (sector, ghg), sgo_elem in scenario_model.sector_ghg_observations.items():
+        sample = comp.ndarray_d[sgo_elem.ktCO2e_ca]
+        rval.setdefault(sector, {})
+        rval[sector][ghg] = _annual_stats_from_sample(sample, years)
+    return rval
 
 
 def _per_sector_echart_stats(
@@ -341,9 +357,11 @@ def _site_model_summary_stats_no_cache(
             last_forecast_year=years[-1],
             shapes=_shapes_from_comp(base_comp),
             GHGs_for_sector=GHGs_for_sector(scenario_model),
-            all_sector_echart_ktCO2e=_all_sector_echart_stats(
+            national_by_sector_ktCO2e=_national_by_sector_stats(
                 scenario_model, base_comp, years),
-            per_sector_echart_ktCO2e=_per_sector_echart_stats(
+            national_by_sector_ghg_ktCO2e=_national_by_sector_ghg_stats(
+                scenario_model, base_comp, years),
+            regional_ktCO2e=_per_sector_echart_stats(
                 scenario_model, base_comp, years),
             prenir_2025_m04=_pre_nir_2025_m04_stats(
                 scenario_model, base_comp),

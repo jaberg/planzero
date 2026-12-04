@@ -140,6 +140,10 @@ class NIR2025_ModelElement(NIR_ModelElement):
 
 
 class Bypass_Sector_GHG_Observation(Sector_GHG_Observation):
+    """
+    Over-ride the base class model_element_postprocess functionality
+    to avoid fitting to any data.
+    """
 
     @property
     def identifier(self) -> str:
@@ -164,9 +168,10 @@ class Bypass_Sector_GHG_Observation(Sector_GHG_Observation):
             # ensure that we alias values to match the aliased distributions
             ws.comp.set_ndarray(self.ktCO2e_pt[pt], ws.val.annual[key])
 
-        ws.val.annual[self.ktCO2e_ca] = sum(
-                ws.val.annual[keys[0]]
-                for keys in self.ktCO2e_pt_contributors.values())
+        assert len(self.ktCO2e_ca_contributors) == 1
+        assert len(self.ktCO2e_ca_contributors['ca']) == 1
+        contrib_key_ca = self.ktCO2e_ca_contributors['ca'][0]
+        ws.val.annual[self.ktCO2e_ca] = ws.val.annual[contrib_key_ca]
 
 
 class NIR2025_ScenarioModel(NIR_ScenarioModel):
