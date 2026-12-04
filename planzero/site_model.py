@@ -436,7 +436,7 @@ def site_model_summary_stats(
 
     if cache_key in _mem_cache:
         rval = _mem_cache[cache_key]
-    elif cache_key in _disk_cache:
+    elif _disk_cache and cache_key in _disk_cache:
         rval = _disk_cache[cache_key]
         _mem_cache[cache_key] = rval
     else:
@@ -447,6 +447,7 @@ def site_model_summary_stats(
             seed=seed,
             quiet=quiet)
         _mem_cache[cache_key] = rval
-        _disk_cache[cache_key] = rval
+        if _disk_cache:
+            _disk_cache[cache_key] = rval
     assert isinstance(rval, SiteModelSummaryStats)
     return rval
