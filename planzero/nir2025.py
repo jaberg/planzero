@@ -366,6 +366,10 @@ def _ktCO2e_numpyro_dist_pt_ca_years_nonneg(
     # heuristic: small uncertainty for Nunavut row for years prior to creation
     rel_pt[idx_of_pt[PT.NU]][:idx_of_year[1999]] = 0.01
 
+    # heuristic - cap uncertainty to 250%, the lognormal has too long a tail when the uncertainty
+    # is too high (e.g. sampling domestic aviation N2O emissions > 10Mt CO2e b/c of 700% uncertainty)
+    rel_pt = np.clip(rel_pt, 0.001, 2.50)
+
     # 1000 ktCO2e rolloff at e.g. 1% uncertainty means that
     # 1000 * 1% = 10 ktCO2e is the scale on the normal in the SBLN
     # However, uncertainty in several areas ranges from 100-1000%.

@@ -59,7 +59,8 @@ class NIR2025_ModelElement(NIR_ModelElement):
         return (#2,
                 #3, # new def of ktCO2e_numpyro_dist_pt_ca_years fn
                 #3.1, # more tuning of ^^
-                3.2, # more tuning of ^^
+                #3.2, # more tuning of ^^
+                3.3, # more tuning of ^^
                 )
 
     @varkey_property()

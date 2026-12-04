@@ -126,7 +126,11 @@ class StaticNormals_ModelElement(NIR_ModelElement):
         assert isinstance(pt_mean, np.ndarray)
 
         # don't normalize anything smaller than this
-        min_scale_ktCO2e = 10
+        min_scale_ktCO2e = {
+            GHG.CO2: 10.0,
+            GHG.CH4: 1.0,
+            GHG.N2O: 1.0,
+        }.get(self.ghg, 0.1)
 
         for pt_var_ii, pt_mean_ii in zip(pt_var, pt_mean):
             if np.isfinite(pt_mean_ii):
