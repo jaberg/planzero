@@ -216,6 +216,7 @@ class StaticNormals_ScenarioModel(NIR_ScenarioModel):
             (
                 (IPCC_Sector.Transport__Other__Other , GHG.N2O),
                 (IPCC_Sector.Transport__Road__Heavy_Duty_Diesel_Vehicles , GHG.CO2),
+                (IPCC_Sector.Transport__Road__Heavy_Duty_Gasoline_Vehicles , GHG.CH4),
             ),
             (),
             (),
