@@ -208,6 +208,16 @@ class StaticNormals_ModelElement(NIR_ModelElement):
 
 class StaticNormals_ScenarioModel(NIR_ScenarioModel):
 
+    special_handling = (
+            (
+                (IPCC_Sector.Transport__Other__Other , GHG.N2O),
+                (IPCC_Sector.Transport__Road__Heavy_Duty_Diesel_Vehicles , GHG.CO2),
+            ),
+            (),
+            (),
+            (),
+            )
+
     def __init__(self,
                  data_cutoff:datetime.date,
                  last_forecast_year=2050,
@@ -241,6 +251,28 @@ class StaticNormals_ScenarioModel(NIR_ScenarioModel):
                                 snorm_elem.ktCO2e_pt_keys.values())
                         self.mv.forgettable_dist_keys.add(
                                 snorm_elem.ktCO2e_ca_key)
+
+                        if (sector, ghg) in self.special_handling[0]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=500,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments())
+                        elif (sector, ghg) in self.special_handling[1]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=1000,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments())
+                        elif (sector, ghg) in self.special_handling[2]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=500,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
+                        elif (sector, ghg) in self.special_handling[3]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=1000,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
+
 
 
         self.add_emissions_sums()
