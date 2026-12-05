@@ -6,7 +6,7 @@ def completed_prob_registry():
     from . import (
             challenge,  # noqa: F401   # HACK to ensure loaded
             nir2025_site,
-            #nir_ar2_site,
+            nir_ar2_site,
             nir_static_normals_site,
             scaling_site,
     )
@@ -20,6 +20,9 @@ def completed_prob_registry():
 
     scaling = scaling_site.ScalingSiteInference()
     rval[scaling.url_name] = scaling
+
+    linear_trend = nir_ar2_site.LinearTrend_2024_12_31()
+    rval[linear_trend.url_name] = linear_trend
 
     return rval
 

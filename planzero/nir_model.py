@@ -43,6 +43,15 @@ def custom_sum(args_iter):
 class NIR_ModelElement(ModelElement):
 
     @property
+    def provides_own_likelihood(self) -> bool:
+        """True when the element supplies its own observation likelihood.
+
+        Such elements must not also have a KL-based observation attached by
+        ``Sector_GHG_Observation``, or the data would be counted twice.
+        """
+        return False
+
+    @property
     def ktCO2e_emissions_ca(
             self,
             ) -> dict[tuple[IPCC_Sector, GHG], AnnualKey]:
@@ -63,16 +72,18 @@ class NIR_ModelElement(ModelElement):
 
 class Sector_GHG_Observation(ModelElement):
     """
-    Predict emissions from a single (sector, ghg) pair across provinces
+    Predict emissions associated with a single (sector, ghg) pair
+    by summing over emissions from provinces and territories
     """
 
     sector:IPCC_Sector
     ghg:GHG
     ktCO2e_pt_contributors:dict[PT, list[AnnualKey]]
-    ktCO2e_ca_contributors:dict[str, list[AnnualKey]]
+    ktCO2e_ca_contributors:dict[str, list[AnnualKey]] # the str key here will just be "ca"
     _nir_ca_key:GeneralKey
     _nir_pt_keys:dict[PT, GeneralKey]
     fit_to_data:bool
+    only_positive_support:bool
 
     def __init__(self,
                  sector:IPCC_Sector,
@@ -80,6 +91,7 @@ class Sector_GHG_Observation(ModelElement):
                  nir_ca_key:GeneralKey,
                  nir_pt_keys:dict[PT, GeneralKey],
                  fit_to_data:bool=True,
+                 only_positive_support:bool=False,
                  ):
         super().__init__()
         self.sector = sector
@@ -89,6 +101,7 @@ class Sector_GHG_Observation(ModelElement):
         self._nir_ca_key = nir_ca_key
         self._nir_pt_keys = nir_pt_keys
         self.fit_to_data = fit_to_data
+        self.only_positive_support = only_positive_support
 
     @property
     def identifier(self) -> str:
@@ -119,7 +132,7 @@ class Sector_GHG_Observation(ModelElement):
 
     @property
     def version_id(self) -> VersionID:
-        return (1,)
+        return (2, self.fit_to_data, self.only_positive_support)
 
     @varkey_property()
     def _contributors(self) -> dict[int, AnnualKey]:
@@ -138,6 +151,47 @@ class Sector_GHG_Observation(ModelElement):
     def _nir_years(self) -> int:
         return 2022 - 1990 + 1
 
+    def _aggregate_contributors(self, keys:list[AnnualKey], ws:Workspace):
+        if not keys:
+            raise NotImplementedError()
+
+        dist_keys = []
+        for key in keys:
+            if key not in ws.dist.annual:
+                raise NotImplementedError(key)
+            dist_keys.append(ws.dist.annual[key])
+
+        if len(dist_keys) == 1:
+            # Preserve the exact contributor distribution (e.g. a
+            # TruncatedNormal from LinearTrend_ModelElement) rather than
+            # converting it to a moment-matched approximation.
+            return dist_keys[0]
+
+        loc = jnp.zeros(())
+        ssq = jnp.zeros(())
+        for dist_key in dist_keys:
+            try:
+                mean = dist_key.mean
+                variance = dist_key.variance
+            except Exception as err:
+                raise NotImplementedError(dist_key) from err
+            loc = loc + mean
+            ssq = ssq + variance
+
+        if self.only_positive_support:
+            # TODO: when this starts actually happening, double-check it makes
+            # sense in that context
+            print('_aggregate_contributors approximating with Gamma distribution')
+            mean_floor = jnp.asarray(1e-12, dtype=ssq.dtype)
+            var_floor = jnp.asarray(1e-12, dtype=ssq.dtype)
+            safe_mean = jnp.maximum(loc, mean_floor)
+            safe_var = jnp.maximum(ssq, var_floor)
+            return dists.Gamma(
+                    concentration=safe_mean ** 2 / safe_var,
+                    rate=safe_mean / safe_var)
+        else:
+            return dists.Normal(loc, jnp.sqrt(jnp.maximum(ssq, 0.0)))
+
     @access_val(nir_ca_key)
     @access_val(nir_pt_keys)
     @access_annual(_contributors, annual_shape=[])
@@ -150,8 +204,6 @@ class Sector_GHG_Observation(ModelElement):
 
         n_regions = 13
         obs_weight = jnp.ones((ws.n_years,) + ws.mcmc_broadcast_shape)
-        loc_sum = jnp.ones(())
-        ssq_sum = jnp.ones(())
         for ii, (pt, keys) in enumerate(self.ktCO2e_pt_contributors.items()):
 
             if self.fit_to_data and ws.phase == Phase.Prior:
@@ -167,28 +219,8 @@ class Sector_GHG_Observation(ModelElement):
                                       )[ws.mcmc_broadcast_index])
                     raise NotImplementedError('ws.obs_dist.annual[...] = ')
 
-            if not keys:
-                raise NotImplementedError()
-            loc = ssq = None
-            for key in keys:
-                if key in ws.dist.annual:
-                    dist_key = ws.dist.annual[key]
-                    if isinstance(dist_key, dists.Normal):
-                        if loc is None:
-                            loc = dist_key.loc
-                            ssq = dist_key.scale ** 2
-                        else:
-                            loc += dist_key.loc
-                            ssq += dist_key.scale ** 2
-                    else:
-                        raise NotImplementedError(key, dist_key)
-                else:
-                    raise NotImplementedError()
-
-            loc_sum += loc
-            ssq_sum += ssq
-
-            ws.dist.annual[self.ktCO2e_pt[pt]] = dists.Normal(loc, jnp.sqrt(ssq))
+            ws.dist.annual[self.ktCO2e_pt[pt]] = self._aggregate_contributors(
+                    keys, ws)
 
         if self.fit_to_data and ws.phase == Phase.Prior:
             ws.obs_weight.annual[self.ktCO2e_ca] = obs_weight * n_regions
@@ -197,7 +229,9 @@ class Sector_GHG_Observation(ModelElement):
             else:
                 raise NotImplementedError()
 
-        ws.dist.annual[self.ktCO2e_ca] = dists.Normal(loc_sum, jnp.sqrt(ssq_sum))
+        assert len(self.ktCO2e_ca_contributors) == 1
+        ws.dist.annual[self.ktCO2e_ca] = self._aggregate_contributors(
+                self.ktCO2e_ca_contributors['ca'], ws)
 
 
 class Sector_Sum_Over_GHG(ModelElement):
@@ -266,8 +300,9 @@ class Sector_Sum_Over_GHG(ModelElement):
                 ws.val.annual[key] = custom_sum(
                         ws.val.annual[ikey] for ikey in self.ktCO2e_pt_contributors[pt])
 
+            assert len(self.ktCO2e_ca_contributors) == 1
             ws.val.annual[self.ktCO2e_ca] = custom_sum(
-                    ws.val.annual[key] for key in self.ktCO2e_pt.values())
+                    ws.val.annual[key] for key in self.ktCO2e_ca_contributors['ca'])
 
 
 class Sum_Over_Sectors(ModelElement):
@@ -456,13 +491,34 @@ class NIR_ScenarioModel(ScenarioModel):
             raise NotImplementedError()
         return nir_elem
 
-    def _add_Sector_GHG_Observation(self, sector, ghg, mcmc_group, fit_to_data:bool, nir_elem):
+    def _add_Sector_GHG_Observation(
+            self,
+            sector,
+            ghg,
+            mcmc_group,
+            fit_to_data:bool,
+            nir_elem,
+            contributor_elem=None,
+            ):
+        from .nir2025 import emissions_can_be_negative
+        from .nir_ar2_model import LinearTrend_ModelElement
+
+        # A contributor that supplies its own likelihood (e.g. the Kalman
+        # damped-trend model) must not also get the generic KL observation.
+        effective_fit_to_data = (
+                fit_to_data
+                and not getattr(
+                    contributor_elem, 'provides_own_likelihood', False))
+        only_positive_support = (
+                isinstance(contributor_elem, LinearTrend_ModelElement)
+                and not emissions_can_be_negative(sector, ghg))
         sgo = Sector_GHG_Observation(
                 sector=sector,
                 ghg=ghg,
                 nir_ca_key=nir_elem.ca_key,
                 nir_pt_keys=nir_elem.pt_keys,
-                fit_to_data=fit_to_data,
+                fit_to_data=effective_fit_to_data,
+                only_positive_support=only_positive_support,
                 )
         self.add_element(sgo, mcmc_group=mcmc_group)
         self.mv.forgettable_dist_keys.update(
@@ -500,7 +556,10 @@ class NIR_ScenarioModel(ScenarioModel):
                                 )
 
                 if (sector, ghg) not in self.sector_ghg_observations:
-                    sgo = self._add_Sector_GHG_Observation(sector, ghg, mcmc_group, fit_to_data, nir_elem)
+                    sgo = self._add_Sector_GHG_Observation(
+                            sector, ghg, mcmc_group, fit_to_data,
+                            nir_elem,
+                            contributor_elem=nme)
                     if sector not in self.sector_sum_over_ghg:
                         ssog = Sector_Sum_Over_GHG(sector=sector)
                         self.add_element(ssog, mcmc_group=None)

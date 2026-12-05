@@ -7,13 +7,37 @@
         <p>{{blog.about}}</p>
     </header>
 
-{% if blog.status == BlogStatus.Planned %}
-<div class="box">
-    <p>This post is "<a href="/about#planned-status">Planned</a>".
-    Please bear in mind that it is materially incomplete.
-    </p>
+<div class="table-of-contents toc-rule">
+
+<b>Table of Contents</b>
+<ul>
+    <li><a href="#introduction">Introduction</a></li>
+    <li><a href="#conclusion">Conclusion</a></li>
+    <li><a href="#appendix-linear-trend-model">Appendix: Linear Trend Model</a></li>
+</ul>
 </div>
-{% endif %}
+
+<h2 id="introduction">Introduction</h2>
+
+<!-- figure of model jelly bean graph -->
+
+<!-- key model metrics -->
+
+
+<h2 id="conclusion">Conclusion</h2>
+
+<!--
+<p>
+Until next time,
+</p>
+
+<p>
+- James Bergstra
+</p>
+-->
+
+<h2 href="#appendix-linear-trend-model"></h2>
+
 <ul class="actions special">
     {% if prev_url_filename %}
     <li><a href="/posts/{{prev_url_filename}}" class="button">Previous</a></li>
