@@ -81,6 +81,15 @@ class ScanStorage_ThisAnnual_NdarrayD:
         self.scanstor.this_annual_set_ndarray(item, value)
 
 
+class TooManyDivergences(RuntimeError):
+    """Raised when an MCMC run has more divergent transitions than allowed."""
+
+    def __init__(self, n_divergences, n_divergences_acceptable):
+        super().__init__(n_divergences, n_divergences_acceptable)
+        self.n_divergences = n_divergences
+        self.n_divergences_acceptable = n_divergences_acceptable
+
+
 class ForgottenResult(KeyError):
     pass
 
@@ -1773,8 +1782,9 @@ def run_mcmc(
     n_divergences = None
     if "diverging" in extra_fields:
         n_divergences = int(jnp.sum(extra_fields["diverging"]))
-        assert n_divergences <= model.MCMC_args.n_divergences_acceptable, (
-                n_divergences, model.MCMC_args.n_divergences_acceptable)
+        if n_divergences > model.MCMC_args.n_divergences_acceptable:
+            raise TooManyDivergences(
+                    n_divergences, model.MCMC_args.n_divergences_acceptable)
     diagnostics = compute_mcmc_diagnostics(mcmc, n_divergences=n_divergences)
     log_mcmc_diagnostics(diagnostics)
     mcmc.planzero_mcmc_diagnostics = diagnostics

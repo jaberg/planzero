@@ -1,14 +1,16 @@
 import datetime
 
 import numpy as np
+import pytest
 
 from .enums import GHG, IPCC_Sector
-from .nir2025 import ktCO2e_numpyro_dist_pt_ca_years
+from .nir2025 import ktCO2e_numpyro_dist_pt_ca_years, near_zero_sector_ghgs
 from .nir_ar2_model import (
     LinearTrend_ModelElement,
+    variance_relative_errors,
 )
 from .nir_model import NIR_ScenarioModel
-from .scenario_model import compute_model
+from .scenario_model import registry_compute_model
 
 
 def test_sector_ghg(
@@ -37,7 +39,10 @@ def test_sector_ghg(
     model.add_emissions_sums()
     model.add_element_prenir_2025_m04()
 
-    comp = compute_model(model, seed_or_key=1)
+    # comp = compute_model(model, seed_or_key=1)
+    comp = registry_compute_model(model=model,
+                                  model_name='test_nir_ar2_model',
+                                  seed=1)
 
     predicted_ca_std = np.std(
         comp.ndarray_d[snorm_elem.ktCO2e_ca_key], axis=1)
@@ -69,14 +74,14 @@ def test_sector_ghg(
         observed = np.asarray(observed, dtype=bool)
         predicted_var = np.var(
             comp.ndarray_d[key][:n_reference_years], axis=1)
-        rel_err = (np.abs(predicted_var - target_var)
-                   / np.maximum(target_var, variance_floor))
-        fraction_within = np.mean(
-            rel_err[observed] <= variance_rel_tolerance)
+        rel_err = variance_relative_errors(
+            predicted_var, target_var, observed=observed, floor=variance_floor)
+        fraction_within = np.mean(rel_err <= variance_rel_tolerance)
         if fraction_within < min_fraction_within_tolerance:
             variance_failures.append(
                 (name, fraction_within, np.round(rel_err, 3)))
-    assert not variance_failures, variance_failures
+    assert not variance_failures, (
+            sector, ghg, variance_failures,)
 
     prenir_elem = comp.model.model_elements['PreNIR-2025-m4']
     for (key_sector, key_ghg, key_region), var_key in prenir_elem.kl_keys.items():
@@ -125,3 +130,17 @@ def test_carbonblack_CO2():
     test_sector_ghg(
         sector=IPCC_Sector.Petrochemical_and_Carbon_Black_Production,
         ghg=GHG.CO2)
+
+
+def _all_pairs():
+    nz = near_zero_sector_ghgs()
+    for sector in IPCC_Sector:
+        for ghg in GHG:
+            if (sector, ghg) not in nz:
+                yield (sector, ghg)
+
+
+@pytest.mark.parametrize("sector_ghg", _all_pairs())
+def test_all_pairs_in_tol(sector_ghg):
+    sector, ghg = sector_ghg
+    test_sector_ghg(sector=sector, ghg=ghg)

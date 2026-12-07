@@ -1,12 +1,18 @@
 import datetime
+import functools
+from pathlib import Path
+from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
+import yaml
 
 from .enums import GHG, PT, IPCC_Sector
 from .kalman import damped_trend_kalman
+from .scenario_model import compute_model
+from .scenario_model.computation import TooManyDivergences
 from .nir2025 import (
     emissions_can_be_negative,
     idx_of_ghg,
@@ -36,30 +42,57 @@ from .symmetric_blended_lognormal import SymmetricBlendedLogNormal
 
 n_regions = 13
 
-# Per-series multipliers on the target variances used as observation noise.
-# Thirteen provinces and territories in PT order (excluding PT.XX), then the
-# national total.  Pairs not listed use all ones.
-OBS_VAR_SCALE: dict[tuple[IPCC_Sector, GHG], tuple[float, ...]] = {
-        (IPCC_Sector.Municipal_Solid_Waste_Landfills, GHG.CH4):
-            (1.0,) * 13 + (23.851,),
-        (IPCC_Sector.SCS__Manufacturing__Pulp_and_Paper, GHG.CH4):
-            (1.0,) * 13 + (15.2057,),
-        (IPCC_Sector.SCS__Public_Electricity_and_Heat, GHG.CO2):
-            (1.0,) * 13 + (4.6755,),
-        (IPCC_Sector.Petrochemical_and_Carbon_Black_Production, GHG.CO2):
-            (1.0,) * 13 + (1.0,),
-        (IPCC_Sector.Forest_Land, GHG.CO2):
-            (1.0,) * 13 + (9.8541,),
-        (IPCC_Sector.SCS__Mining, GHG.N2O):
-            (1.0,) * 13 + (6.0521,),
-        (IPCC_Sector.Transport__Marine__Fishing, GHG.CO2):
-            (1.0,) * 13 + (3.9518,),
-        }
+CONFIG_PATH = Path(__file__).parent / 'config' / 'nir_ar2_model.yaml'
+
+
+@functools.cache
+def _config():
+    """Return ``(defaults, entries)`` from the calibration YAML file."""
+    with open(CONFIG_PATH, 'r') as config_file:
+        data = yaml.safe_load(config_file) or {}
+    entries = {}
+    for entry in data.get('pairs') or []:
+        key = (IPCC_Sector[entry['sector']], GHG[entry['ghg']])
+        entries[key] = entry
+    return data['defaults'], entries
+
+
+def pair_config(sector, ghg):
+    """Calibrated parameters for one sector-gas pair, with defaults applied."""
+    defaults, entries = _config()
+    entry = entries.get((sector, ghg), {})
+    return {
+            'level_noise_coef': entry.get(
+                'level_noise_coef', defaults['level_noise_coef']),
+            'national_obs_var_scale': entry.get(
+                'national_obs_var_scale', defaults['national_obs_var_scale']),
+            'regional_obs_var_scale': entry.get(
+                'regional_obs_var_scale', [1.0] * n_regions),
+            }
 
 
 def _obs_var_scale(sector, ghg):
-    default = (1.0,) * (n_regions + 1)
-    return np.asarray(OBS_VAR_SCALE.get((sector, ghg), default), dtype=np.float64)
+    cfg = pair_config(sector, ghg)
+    regional = list(cfg['regional_obs_var_scale'])
+    assert len(regional) == n_regions, regional
+    return np.asarray(
+            regional + [cfg['national_obs_var_scale']], dtype=np.float64)
+
+
+def variance_relative_errors(predicted_var, target_var, observed=None,
+                             floor=1.0):
+    """Relative error of predicted variances against targets, per year.
+
+    Errors are measured against ``max(target_var, floor)``, so tiny targets
+    are not over-weighted.  ``observed`` selects the years that count.
+    """
+    predicted_var = np.asarray(predicted_var, dtype=np.float64)
+    target_var = np.asarray(target_var, dtype=np.float64)
+    rel_err = (np.abs(predicted_var - target_var)
+               / np.maximum(target_var, floor))
+    if observed is not None:
+        rel_err = rel_err[np.asarray(observed, dtype=bool)]
+    return rel_err
 
 
 def _distribution_moments(distribution):
@@ -78,7 +111,10 @@ class LinearTrend_ModelElement(NIR_ModelElement):
     _ktCO2e_pt_keys: dict[PT, AnnualKey]
 
     sigma_g_coef = 0.01
-    level_noise_coef = 0.3
+
+    @property
+    def level_noise_coef(self):
+        return pair_config(self.sector, self.ghg)['level_noise_coef']
 
     def __init__(self,
                  sector:IPCC_Sector,
@@ -118,9 +154,13 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         # v9: nationally reported sectors use per-region noise derived from the
         #     national target variance, and no regional floor enters the
         #     national measurement variance
-        return (9,
+        # v10: calibrated parameters are read from config/nir_ar2_model.yaml
+        cfg = pair_config(self.sector, self.ghg)
+        return (10,
                 self.sigma_g_coef,
-                self.level_noise_coef,
+                cfg['level_noise_coef'],
+                cfg['national_obs_var_scale'],
+                tuple(cfg['regional_obs_var_scale']),
                 )
 
     @property
@@ -365,7 +405,7 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         else:
             pt_floor = jnp.zeros((ws.n_years, n_regions, n_draws))
 
-        loglik, z_mean, z_var, ca_var, loglik_by_year = damped_trend_kalman(
+        loglik, z_mean, z_var, ca_latent_var, loglik_by_year = damped_trend_kalman(
                 phi=phi_g,
                 sigma_g=sigma_g,
                 level_noise_coef=self.level_noise_coef,
@@ -388,19 +428,20 @@ class LinearTrend_ModelElement(NIR_ModelElement):
                     f'{self.identifier}_kalman_loglik',
                     observed_loglik[0])
 
-        # `z_mean` and `z_var` are (draw, year, region) and `ca_var` is
+        # `z_mean` and `z_var` are (draw, year, region) and `ca_latent_var` is
         # (draw, year); annual storage uses year, region, draw.
         z_mean = jnp.moveaxis(z_mean, 0, -1)
         z_var = jnp.moveaxis(z_var, 0, -1)
-        ca_var = jnp.moveaxis(ca_var, 0, -1)
+        ca_latent_var = jnp.moveaxis(ca_latent_var, 0, -1)
 
         # Variances in ktCO2e units: latent regional levels are scaled by
         # pt_scale, and the national total is their sum.
         scale_b = jnp.broadcast_to(pt_scale, (n_regions, n_draws))
         process_var = z_var * scale_b[None, :, :] ** 2
-        process_var_ca = ca_var
+        process_var_ca = ca_latent_var
 
-        # National measurement noise, as assumed by the filter.
+        # National measurement noise, as assumed by the filter: the target
+        # variance (ca_var, shape (year, draw)) scaled by the national factor.
         obs_var_ca = ca_var * obs_var_scale[n_regions]
 
         if ws.phase == Phase.Prior:
@@ -589,3 +630,377 @@ class LinearTrend_ScenarioModel(NIR_ScenarioModel):
 
         self.add_emissions_sums()
         self.add_element_prenir_2025_m04()
+
+
+# ---------------------------------------------------------------------------
+# Calibration
+#
+# A pair's calibration has two parameters: the level noise coefficient k and
+# the national measurement-variance scale.  Each candidate is scored with a
+# cheap surrogate that reuses posterior draws of phi_g and sigma_g from a
+# full MCMC run.  The chosen candidate is then verified with a full run.
+
+CALIBRATION_SEARCH_K = (0.3, 0.1, 1.0, 0.03)
+CALIBRATION_SURROGATE_TOLERANCE = 0.60
+CALIBRATION_VERIFY_TOLERANCE = 0.70
+CALIBRATION_MAX_ROUNDS = 3
+CALIBRATION_DRAWS = 100
+CALIBRATION_YEAR_0 = 1990
+CALIBRATION_N_YEARS = 34
+CALIBRATION_SEEDS = (1, 2, 3)
+
+
+class _TargetStub:
+    """Stand-in workspace for building target moments outside the MCMC."""
+
+    mcmc_broadcast_shape = ()
+
+    def __init__(self, n_years, general):
+        self.n_years = n_years
+        self.dist = SimpleNamespace(general=general)
+
+
+def _calibration_inputs(elem):
+    masks = {}
+    ca_dist, pt_dists = ktCO2e_numpyro_dist_pt_ca_years(
+            elem.sector, elem.ghg,
+            year_0=CALIBRATION_YEAR_0,
+            n_years=CALIBRATION_N_YEARS,
+            masks=masks)
+    general = {elem.cond_ca_key: ca_dist}
+    for pt, key in elem.cond_pt_keys.items():
+        general[key] = pt_dists[pt]
+    stub = _TargetStub(CALIBRATION_N_YEARS, general)
+    pt_loc, pt_scale, _ = elem._empirical_prior(stub)
+    ca_mean, ca_var, pt_mean, pt_var, ca_obs, pt_obs = elem._target_moments(
+            stub, masks)
+    return {
+            'pt_loc': np.asarray(pt_loc),
+            'pt_scale': np.asarray(pt_scale),
+            'ca_var': np.asarray(ca_var),
+            'ca_obs': np.asarray(ca_obs, dtype=bool),
+            'ca_mean': ca_mean,
+            'pt_mean': pt_mean,
+            'pt_var': pt_var,
+            'pt_obs': pt_obs,
+            'national_only': elem._has_national_only_regions(),
+            }
+
+
+def _surrogate_national_draws(elem, inputs, draws, level_noise_coef,
+                              ca_scale):
+    """Latent national mean and reported variance for each posterior draw.
+
+    ``draws`` is ``(phi_g, sigma_g)``, each of shape ``(n_regions, n_draws)``.
+    Returns ``(mu_ca, reported_var_ca)``, each of shape ``(n_draws, n_years)``.
+    """
+    phi_g, sigma_g = draws
+    n_draws = phi_g.shape[1]
+    n_years = CALIBRATION_N_YEARS
+    pt_loc = jnp.broadcast_to(
+            jnp.asarray(inputs['pt_loc'])[:, None], (n_regions, n_draws))
+    pt_scale = jnp.broadcast_to(
+            jnp.asarray(inputs['pt_scale'])[:, None], (n_regions, n_draws))
+    ca_mean = jnp.broadcast_to(inputs['ca_mean'][:, None], (n_years, n_draws))
+    ca_var = jnp.broadcast_to(inputs['ca_var'][:, None], (n_years, n_draws))
+    pt_mean = jnp.broadcast_to(
+            inputs['pt_mean'][:, :, None], (n_years, n_regions, n_draws))
+    pt_var = jnp.broadcast_to(
+            inputs['pt_var'][:, :, None], (n_years, n_regions, n_draws))
+    if inputs['national_only']:
+        pt_floor = jnp.broadcast_to(
+                jnp.sqrt(ca_var / n_regions)[:, None, :],
+                (n_years, n_regions, n_draws))
+    else:
+        pt_floor = jnp.zeros((n_years, n_regions, n_draws))
+    cfg = pair_config(elem.sector, elem.ghg)
+    obs_var_scale = jnp.asarray(
+            list(cfg['regional_obs_var_scale']) + [ca_scale],
+            dtype=jnp.float64)
+
+    _, z_mean, _, ca_latent_var, _ = damped_trend_kalman(
+            phi=jnp.asarray(phi_g),
+            sigma_g=jnp.asarray(sigma_g),
+            level_noise_coef=level_noise_coef,
+            pt_loc=pt_loc,
+            pt_scale=pt_scale,
+            target_pt_mean=pt_mean,
+            target_pt_var=pt_var,
+            target_ca_mean=ca_mean,
+            target_ca_var=ca_var,
+            obs_var_scale=obs_var_scale,
+            pt_floor=pt_floor,
+            pt_obs_mask=inputs['pt_obs'],
+            ca_obs_mask=inputs['ca_obs'],
+            )
+    z_mean = np.asarray(z_mean)                       # (draw, year, region)
+    pt_scale_t = np.asarray(pt_scale).T               # (draw, region)
+    mu_ca = (z_mean * pt_scale_t[:, None, :]).sum(axis=2)
+    mu_ca = mu_ca + np.asarray(pt_loc).sum(axis=0)[:, None]
+    reported_var = (np.asarray(ca_latent_var)
+                    + ca_scale * np.asarray(ca_var).T)
+    return mu_ca, reported_var
+
+
+def _surrogate_predicted_var(elem, inputs, draws, level_noise_coef, ca_scale):
+    mu_ca, reported_var = _surrogate_national_draws(
+            elem, inputs, draws, level_noise_coef, ca_scale)
+    # Variance of the pooled predictive samples: spread of the draw means
+    # plus the average within-draw variance.
+    return np.var(mu_ca, axis=0) + np.mean(reported_var, axis=0)
+
+
+def _surrogate_q80(elem, inputs, draws, level_noise_coef, ca_scale):
+    pred = _surrogate_predicted_var(
+            elem, inputs, draws, level_noise_coef, ca_scale)
+    rel_err = variance_relative_errors(
+            pred, inputs['ca_var'], observed=inputs['ca_obs'])
+    return float(np.quantile(rel_err, 0.8)), pred
+
+
+def _mean_log_ratio(pred, target, observed):
+    pred = np.maximum(pred[observed], 1e-12)
+    target = np.maximum(target[observed], 1e-12)
+    return float(np.mean(np.log(target) - np.log(pred)))
+
+
+def _scale_for_mean_match(elem, inputs, draws, level_noise_coef,
+                          lo=1e-3, hi=1e4, steps=24):
+    """Bisect log(ca_scale) so the mean log-ratio of target to prediction is 0.
+
+    The predicted variance grows with the measurement scale, so the mean
+    log-ratio falls monotonically and bisection is valid.
+    """
+    observed = inputs['ca_obs']
+    target = inputs['ca_var']
+    log_lo, log_hi = np.log(lo), np.log(hi)
+    for _ in range(steps):
+        log_mid = 0.5 * (log_lo + log_hi)
+        pred = _surrogate_predicted_var(
+                elem, inputs, draws, level_noise_coef, float(np.exp(log_mid)))
+        if _mean_log_ratio(pred, target, observed) > 0:
+            log_lo = log_mid
+        else:
+            log_hi = log_mid
+    return float(np.exp(0.5 * (log_lo + log_hi)))
+
+
+def _posterior_draws(comp, elem, n_draws=CALIBRATION_DRAWS):
+    phi = np.asarray(comp.ndarray_d[elem.general_key('phi_g')])
+    sigma = np.asarray(comp.ndarray_d[elem.general_key('sigma_g')])
+    n_total = phi.shape[1]
+    idx = np.linspace(0, n_total - 1, min(n_draws, n_total)).astype(int)
+    return phi[:, idx], sigma[:, idx]
+
+
+def _full_run(sector, ghg, seed, num_warmup=250, num_samples=500):
+    """One full MCMC run for a pair, with retries on too many divergences."""
+    last_error = None
+    for attempt_seed in CALIBRATION_SEEDS:
+        model = NIR_ScenarioModel(
+                data_cutoff=datetime.date(2024, 12, 31),
+                last_forecast_year=2030,
+                num_warmup=num_warmup,
+                num_samples=num_samples,
+                expect_all_sectors=False)
+        elem = LinearTrend_ModelElement(sector=sector, ghg=ghg)
+        model.add_element(elem)
+        model.add_emissions_sums()
+        model.add_element_prenir_2025_m04()
+        try:
+            comp = compute_model(model, seed_or_key=seed + attempt_seed - 1)
+            return comp, elem, seed + attempt_seed - 1
+        except TooManyDivergences as err:
+            last_error = err
+    raise last_error
+
+
+def _verify_q80(comp, elem):
+    """Full-run national variance check, as in test_sector_ghg."""
+    from .nir2025 import ktCO2e_numpyro_dist_pt_ca_years as dist_fn
+    masks = {}
+    ca_target, _ = dist_fn(elem.sector, elem.ghg,
+                           year_0=comp.model.mv.year_0,
+                           n_years=CALIBRATION_N_YEARS, masks=masks)
+    target_var = np.asarray(ca_target.variance)
+    predicted = np.var(
+        comp.ndarray_d[elem.ktCO2e_ca_key_w_noise][:CALIBRATION_N_YEARS],
+        axis=1)
+    rel_err = variance_relative_errors(
+        predicted, target_var, observed=masks['ca'])
+    return float(np.quantile(rel_err, 0.8))
+
+
+def _set_pair_entry(sector, ghg, **values):
+    """Update one pair in the in-memory config, creating it if needed."""
+    defaults, entries = _config()
+    entry = entries.get((sector, ghg))
+    if entry is None:
+        entry = {'sector': sector.name, 'ghg': ghg.name}
+        entries[(sector, ghg)] = entry
+    entry.update(values)
+
+
+def write_config(path=CONFIG_PATH):
+    defaults, entries = _config()
+    pairs = [entries[key] for key in sorted(
+        entries, key=lambda k: (k[0].name, k[1].name))]
+    data = {'defaults': defaults, 'pairs': pairs}
+    with open(path, 'w') as config_file:
+        config_file.write(CONFIG_HEADER)
+        yaml.safe_dump(data, config_file, default_flow_style=False,
+                       sort_keys=False)
+    _config.cache_clear()
+
+
+CONFIG_HEADER = """\
+# Calibrated parameters for planzero.nir_ar2_model.LinearTrend_ModelElement.
+#
+# Maintained with `python -m planzero.nir_ar2_model`.  Pairs not listed use the
+# defaults below.
+#
+# level_noise_coef: k, the scale of the per-year level innovation relative to
+#     the target sd.
+# national_obs_var_scale: multiplier on the national target variance used as
+#     measurement noise.
+# regional_obs_var_scale: optional list of 13 multipliers, one per province or
+#     territory in PT order (excluding PT.XX).  Defaults to all ones.
+# achieved_tolerance: the 80th percentile of the relative variance error for
+#     the national total, as checked by the test suite.
+"""
+
+
+def calibrate_pair(sector, ghg, log=print):
+    """Find k and the national scale for one pair, verified by a full run.
+
+    Stores the result in the in-memory config.  Call ``write_config`` to save.
+    """
+    comp, elem, seed = _full_run(sector, ghg, seed=1)
+    best = None
+    for round_ in range(CALIBRATION_MAX_ROUNDS):
+        draws = _posterior_draws(comp, elem)
+        inputs = _calibration_inputs(elem)
+        candidate = None
+        for k in CALIBRATION_SEARCH_K:
+            scale = _scale_for_mean_match(elem, inputs, draws, k)
+            q80, _ = _surrogate_q80(elem, inputs, draws, k, scale)
+            log(f'  round {round_} k={k} scale={scale:.4g} '
+                f'surrogate q80={q80:.3f}')
+            if candidate is None or q80 < candidate[2]:
+                candidate = (k, scale, q80)
+            if q80 <= CALIBRATION_SURROGATE_TOLERANCE:
+                candidate = (k, scale, q80)
+                break
+        k, scale, _ = candidate
+        _set_pair_entry(sector, ghg, level_noise_coef=k,
+                        national_obs_var_scale=scale)
+        comp, elem, seed = _full_run(sector, ghg, seed=seed)
+        verified = _verify_q80(comp, elem)
+        log(f'  round {round_} verified q80={verified:.3f} '
+            f'(k={k}, scale={scale:.4g})')
+        if best is None or verified < best[2]:
+            best = (k, scale, verified, seed)
+        if verified <= CALIBRATION_VERIFY_TOLERANCE:
+            break
+    k, scale, verified, seed = best
+    _set_pair_entry(
+            sector, ghg,
+            level_noise_coef=k,
+            national_obs_var_scale=scale,
+            achieved_tolerance=round(verified, 3),
+            seed=seed,
+            status='passing' if verified <= CALIBRATION_VERIFY_TOLERANCE
+            else 'failing')
+    return verified
+
+
+def _nontrivial_pairs():
+    nz = near_zero_sector_ghgs()
+    for sector in IPCC_Sector:
+        for ghg in GHG:
+            if (sector, ghg) not in nz:
+                yield sector, ghg
+
+
+def _cli(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(
+            prog='python -m planzero.nir_ar2_model',
+            description='Manage calibrated parameters for nir_ar2_model.')
+    sub = parser.add_subparsers(dest='command', required=True)
+
+    p_show = sub.add_parser('show', help='print stored parameters')
+    p_show.add_argument('--sector')
+    p_show.add_argument('--ghg')
+
+    p_set = sub.add_parser('set', help='set parameters for one pair')
+    p_set.add_argument('sector')
+    p_set.add_argument('ghg')
+    p_set.add_argument('--k', type=float)
+    p_set.add_argument('--national-scale', type=float)
+
+    p_cal = sub.add_parser('calibrate', help='calibrate pairs')
+    p_cal.add_argument('--sector')
+    p_cal.add_argument('--ghg')
+    p_cal.add_argument('--all', action='store_true',
+                       help='all nontrivial pairs')
+    p_cal.add_argument('--skip-existing', action='store_true')
+
+    args = parser.parse_args(argv)
+
+    if args.command == 'show':
+        defaults, entries = _config()
+        print('defaults:', defaults)
+        for (sector, ghg), entry in sorted(
+                entries.items(), key=lambda kv: (kv[0][0].name, kv[0][1].name)):
+            if args.sector and sector.name != args.sector:
+                continue
+            if args.ghg and ghg.name != args.ghg:
+                continue
+            print(entry)
+        return 0
+
+    if args.command == 'set':
+        sector = IPCC_Sector[args.sector]
+        ghg = GHG[args.ghg]
+        values = {}
+        if args.k is not None:
+            values['level_noise_coef'] = args.k
+        if args.national_scale is not None:
+            values['national_obs_var_scale'] = args.national_scale
+        _set_pair_entry(sector, ghg, **values)
+        write_config()
+        print('saved', sector.name, ghg.name, values)
+        return 0
+
+    if args.command == 'calibrate':
+        if args.all:
+            pairs = list(_nontrivial_pairs())
+        else:
+            pairs = [(IPCC_Sector[args.sector], GHG[args.ghg])]
+        _, entries = _config()
+        for ii, (sector, ghg) in enumerate(pairs):
+            if args.skip_existing and entries.get(
+                    (sector, ghg), {}).get('status') in ('passing',):
+                print(ii, '/', len(pairs), sector.name, ghg.name, 'skipped')
+                continue
+            print(ii, '/', len(pairs), sector.name, ghg.name, flush=True)
+            try:
+                verified = calibrate_pair(sector, ghg)
+                print(f'  {sector.name} {ghg.name} q80={verified:.3f}',
+                      flush=True)
+            except Exception as err:
+                print(f'  {sector.name} {ghg.name} ERROR {err!r}',
+                      flush=True)
+                _set_pair_entry(sector, ghg, status='error',
+                                error=repr(err)[:200])
+            write_config()
+            _, entries = _config()
+        return 0
+
+    raise NotImplementedError(args.command)
+
+
+if __name__ == '__main__':
+    import sys
+    sys.exit(_cli())
