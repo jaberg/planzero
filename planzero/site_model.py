@@ -137,7 +137,13 @@ def _annual_stats_from_sample(
         raise ValueError(
                 f'sample has {arr.shape[0]} years, expected {len(years)}')
 
-    quantile_values = np.quantile(arr, q=QUANTILE_LEVELS, axis=1)
+    try:
+        quantile_values = np.quantile(arr, q=QUANTILE_LEVELS, axis=1)
+    except Exception as err:
+        err.add_note(f'min {arr.min()}')
+        err.add_note(f'max {arr.max()}')
+        err.add_note(f'shape {arr.shape}')
+        raise
     mean_values = np.mean(arr, axis=1)
     return AnnualTimeSeriesStats(
             years=np.asarray(years, dtype=np.int32),
@@ -263,9 +269,14 @@ def _per_sector_echart_stats(
                     comp=comp,
                     sector=sector,
                     ghg=ghg)
-            rval[sector][ghg] = {
-                    region: _annual_stats_from_sample(sample, years)
-                    for region, sample in samples.items()}
+            try:
+                rval[sector][ghg] = {
+                        region: _annual_stats_from_sample(sample, years)
+                        for region, sample in samples.items()}
+            except Exception as err:
+                err.add_note(f'sector {sector}')
+                err.add_note(f'ghg {ghg}')
+                raise
     return rval
 
 
@@ -436,7 +447,7 @@ def site_model_summary_stats(
 
     if cache_key in _mem_cache:
         rval = _mem_cache[cache_key]
-    elif _disk_cache and cache_key in _disk_cache:
+    elif cache_key in _disk_cache:
         rval = _disk_cache[cache_key]
         _mem_cache[cache_key] = rval
     else:
@@ -447,7 +458,6 @@ def site_model_summary_stats(
             seed=seed,
             quiet=quiet)
         _mem_cache[cache_key] = rval
-        if _disk_cache:
-            _disk_cache[cache_key] = rval
+        _disk_cache[cache_key] = rval
     assert isinstance(rval, SiteModelSummaryStats)
     return rval

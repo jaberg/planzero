@@ -36,15 +36,10 @@ from .symmetric_blended_lognormal import (
 def abs_ktCO2e_weights(year:int) -> jnp.ndarray:
     # weights are abs( expected true value)
     # aka abs NIR2025 estimated national means
-    abs_ktCO2e = np.zeros((len(IPCC_Sector), len(GHG), len(PT) - 1))
-    arr_pt, arr_ca = ktCO2e_dense_w_nan()
+    abs_ktCO2e = np.zeros((len(IPCC_Sector), len(GHG)))
+    _, arr_ca = ktCO2e_dense_w_nan()
     arr_idx_of_year = idx_of_year[year]
-    abs_m_sgt = abs(arr_ca[:, :, arr_idx_of_year])
-    abs_ktCO2e[:] = abs_m_sgt[:, :, None]
-
-    abs_ktCO2e += np.where(np.isfinite(arr_pt[:, :, :, arr_idx_of_year]),
-                           abs(arr_pt[:, :, :, arr_idx_of_year]),
-                           0)
+    abs_ktCO2e[:] = abs(arr_ca[:, :, arr_idx_of_year])
 
     # zero-out and ignore the tiny sector-gas combinations
     abs_ktCO2e[ abs_ktCO2e < 10 ] = 0
@@ -69,15 +64,8 @@ class PreNIR_ModelElement(ModelElement):
     nir_year:int # e.g. 2025
     months_ahead:int # e.g. 4
     nir_years_key:GeneralKey
-    sector_ghg_nir_keys: dict[
-            tuple[IPCC_Sector, GHG],
-            dict[PT|PseudoRegion, GeneralKey]]
-    sector_ghg_subtotal_keys: dict[
-            IPCC_Sector,
-            dict[GHG, GeneralKey|AnnualKey]]
-    sector_region_ghg_subtotal_keys: dict[
-            tuple[IPCC_Sector, PT],
-            dict[GHG, GeneralKey|AnnualKey]]
+    sector_ghg_nir_keys: dict[tuple[IPCC_Sector, GHG], GeneralKey]
+    sector_ghg_subtotal_keys: dict[IPCC_Sector, dict[GHG, GeneralKey|AnnualKey]]
     expect_all_sectors:bool
 
     def __init__(
@@ -85,22 +73,14 @@ class PreNIR_ModelElement(ModelElement):
             nir_year:int,
             months_ahead:int,
             nir_years_key:GeneralKey,
-            sector_ghg_nir_keys: dict[
-                tuple[IPCC_Sector, GHG],
-                dict[PT|PseudoRegion, GeneralKey]],
-            sector_ghg_subtotal_keys: dict[
-                IPCC_Sector,
-                dict[GHG, GeneralKey|AnnualKey]],
-            sector_region_ghg_subtotal_keys: dict[
-                tuple[IPCC_Sector, PT],
-                dict[GHG, GeneralKey|AnnualKey]],
+            sector_ghg_nir_keys: dict[tuple[IPCC_Sector, GHG], GeneralKey],
+            sector_ghg_subtotal_keys: dict[IPCC_Sector, dict[GHG, GeneralKey|AnnualKey]],
             expect_all_sectors:bool=True,
             ):
         super().__init__()
         self.nir_years_key = nir_years_key
         self.sector_ghg_nir_keys = sector_ghg_nir_keys
         self.sector_ghg_subtotal_keys = sector_ghg_subtotal_keys
-        self.sector_region_ghg_subtotal_keys = sector_region_ghg_subtotal_keys
         self.expect_all_sectors = expect_all_sectors
         self.nir_year = nir_year
         self.months_ahead = months_ahead
@@ -117,7 +97,8 @@ class PreNIR_ModelElement(ModelElement):
     def version_id(self) -> VersionID:
         return (#1,
                 #2, # truncation & mixture model handling
-                3, # short-circuit skips missing data
+                #3, # short-circuit skips missing data
+                4,  # no regional divergences, just the national totals
                 )
 
     @property
@@ -139,23 +120,14 @@ class PreNIR_ModelElement(ModelElement):
 
     @varkey_property()
     def kl_keys(self) -> dict[
-            tuple[IPCC_Sector,
-                  GHG,
-                  PT|PseudoRegion],
+            tuple[IPCC_Sector, GHG],
             SubtotalVarKey]:
-        rval:dict[tuple[IPCC_Sector,
-                        GHG,
-                        PT|PseudoRegion],
-                  SubtotalVarKey] = {}
+        rval:dict[tuple[IPCC_Sector, GHG], SubtotalVarKey] = {}
         for sector in IPCC_Sector:
             for ghg in GHG:
                 if (sector, ghg) in near_zero_sector_ghgs():
                     continue
-                for pt in PT:
-                    if pt == PT.XX:
-                        continue
-                    rval[sector, ghg, pt] = self._subtotal_var_key(sector, ghg, pt)
-                rval[sector, ghg, PseudoRegion.NationalTotal] \
+                rval[sector, ghg] \
                         = self._subtotal_var_key(sector, ghg, PseudoRegion.NationalTotal)
         return rval
 
@@ -173,12 +145,6 @@ class PreNIR_ModelElement(ModelElement):
             # don't access the values to avoid sampling and slowing down MCMC
             pass
         elif ws.phase == Phase.Posterior:
-            if self.nir_year == 2025 and self.months_ahead == 4:
-                # hack - look up here which (sector, gas, region) to include
-                # proper would be to do it in NIR2025_ModelElement
-                arr_pt, _ = ktCO2e_dense_w_nan()
-            else:
-                raise NotImplementedError()
             prenir_score = jnp.zeros(())
             weights = abs_ktCO2e_weights(self.prediction_year)
             nir_years = ws.val.general[self.nir_years_key]
@@ -190,33 +156,17 @@ class PreNIR_ModelElement(ModelElement):
                 raise NotImplementedError(self.prediction_year, nir_years)
 
             for key in self.kl_keys.values():
-                # short circuit if we have no NIR2025 data for this
-                # (sector, ghg, region)
-                # combination. The heuristically estimated distributions
-                # are not good enough.
-                if isinstance(key.region, PT):
-                    region_idx = idx_of_pt[key.region]
-                    sector_idx = idx_of_sector[key.sector]
-                    ghg_idx = idx_of_ghg[key.ghg]
-                    ktCO2e_2023 = arr_pt[sector_idx, ghg_idx, region_idx, -1]
-                    if np.isnan(ktCO2e_2023):
-                        ws.val.general[key] = jnp.zeros(())
-                        continue
-
                 assert isinstance(key.sector, IPCC_Sector)
-                assert key.ghg is not None
+                assert isinstance(key.ghg, GHG)
                 try:
-                    nir_d = self.sector_ghg_nir_keys[key.sector, key.ghg]
+                    nir_key = self.sector_ghg_nir_keys[key.sector, key.ghg]
                 except KeyError:
                     if self.expect_all_sectors:
                         raise
                     else:
                         ws.val.general[key] = jnp.zeros(())
                         continue
-                nir_dist_all_years_key = nir_d[key.region]
-                nir_dist_all_years = ws.dist.general[nir_dist_all_years_key]
-                # TODO: retrieve where the distributions are valid
-                # see TODO nir2025_model.py:93
+                nir_dist_all_years = ws.dist.general[nir_key]
                 if (isinstance(nir_dist_all_years, dists.ExpandedDistribution)
                     and isinstance(nir_dist_all_years.base_dist, SymmetricBlendedLogNormal)):
                     base_dist = nir_dist_all_years.base_dist
@@ -228,27 +178,13 @@ class PreNIR_ModelElement(ModelElement):
                 else:
                     raise NotImplementedError(nir_dist_all_years)
 
-                if isinstance(key.region, PT):
-                    weight = .5 * weights[idx_of_sector[key.sector],
-                                          idx_of_ghg[key.ghg],
-                                          idx_of_pt[key.region]]
-                    try:
-                        pred_key = self.sector_region_ghg_subtotal_keys[key.sector, key.region][key.ghg]
-                    except KeyError as err:
-                        err.add_note(f'key={key}')
-                        raise
-                elif key.region in PseudoRegion:
-                    assert key.region == PseudoRegion.NationalTotal
-                    weight = 0.5 * weights[idx_of_sector[key.sector],
-                                          idx_of_ghg[key.ghg],
-                                          :].sum()
-                    try:
-                        pred_key = self.sector_ghg_subtotal_keys[key.sector][key.ghg]
-                    except KeyError as err:
-                        err.add_note(f'key={key}')
-                        raise
-                else:
-                    raise NotImplementedError(key.region)
+                assert key.region == PseudoRegion.NationalTotal
+                weight = weights[idx_of_sector[key.sector], idx_of_ghg[key.ghg]]
+                try:
+                    pred_key = self.sector_ghg_subtotal_keys[key.sector][key.ghg]
+                except KeyError as err:
+                    err.add_note(f'key={key}')
+                    raise
 
                 if isinstance(pred_key, GeneralKey):
                     pred_dist = ws.dist.general[pred_key]

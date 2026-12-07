@@ -30,14 +30,17 @@ from .sector_total_emissions_element import (
 )
 
 
-def custom_sum(args_iter):
+def _custom_sum(args_iter, assert_is_finite=True):
     args = list(args_iter)
     if len(args) == 0:
         raise NotImplementedError()
     elif len(args) == 1:
-        return args[0]
+        rval = args[0]
     else:
-        return sum(args)
+        rval = sum(args)
+    if assert_is_finite:
+        assert jnp.all(jnp.isfinite(rval))
+    return rval
 
 
 class NIR_ModelElement(ModelElement):
@@ -58,6 +61,23 @@ class NIR_ModelElement(ModelElement):
         return {}
 
     @property
+    def ktCO2e_emissions_ca_w_noise(
+            self,
+            ) -> dict[tuple[IPCC_Sector, GHG], AnnualKey]:
+        """Optional override providing a noise-calibrated prediction for national
+        emissions that has a higher variance than ktCO2e_emissions_ca in order
+        to be a better visual match to NIR reported uncertainty. This property
+        is used by PreNIR_ModelElement to calculate the KL divergence.
+
+        It is defined only for national emissions in order to avoid issues with additivity
+        when adding noise. That is, the ktCO2e_emissions_pt add up to the ktCO2e_emissions_ca,
+        and this should be ktCO2e_emissions_ca + noise (subject to same truncation) and there
+        is deliberately no ktCO2e_emissions_pt_w_noise so that there's no need to make the noise
+        on such a term add up to something, such as e.g. the ktCO2e_emissions_ca_w_noise.
+        """
+        return self.ktCO2e_emissions_ca
+
+    @property
     def ktCO2e_emissions_pt(
             self,
             ) -> dict[tuple[IPCC_Sector, GHG], dict[PT, AnnualKey]]:
@@ -73,8 +93,7 @@ class NIR_ModelElement(ModelElement):
 class Sector_GHG_Observation(ModelElement):
     """
     Predict emissions associated with a single (sector, ghg) pair
-    by summing over emissions from provinces and territories
-    """
+    by summing over emissions from provinces and territories """
 
     sector:IPCC_Sector
     ghg:GHG
@@ -97,7 +116,7 @@ class Sector_GHG_Observation(ModelElement):
         self.sector = sector
         self.ghg = ghg
         self.ktCO2e_pt_contributors = {pt: [] for pt in PT if pt != PT.XX}
-        self.ktCO2e_ca_contributors = {'ca': []}
+        self.ktCO2e_ca_contributors = {'ca': [], 'ca_w_noise': []}
         self._nir_ca_key = nir_ca_key
         self._nir_pt_keys = nir_pt_keys
         self.fit_to_data = fit_to_data
@@ -107,11 +126,13 @@ class Sector_GHG_Observation(ModelElement):
     def identifier(self) -> str:
         return f'Sector_GHG_Observation_{self.sector}_{self.ghg}'
 
-    def add_contributor(self, pt_key_d:dict[PT, AnnualKey], ca_key:AnnualKey):
+    def add_contributor(self, pt_key_d:dict[PT, AnnualKey], ca_key:AnnualKey,
+                        ca_w_noise_key:AnnualKey|None = None):
         for pt, key in pt_key_d.items():
             assert isinstance(key, AnnualKey)
             self.ktCO2e_pt_contributors[pt].append(key)
         self.ktCO2e_ca_contributors['ca'].append(ca_key)
+        self.ktCO2e_ca_contributors['ca_w_noise'].append(ca_w_noise_key or ca_key)
 
     @varkey_property()
     def ktCO2e_ca(self) -> AnnualKey:
@@ -121,6 +142,11 @@ class Sector_GHG_Observation(ModelElement):
     def ktCO2e_pt(self) -> dict[PT, AnnualKey]:
         return {pt: self.annual_key(f'ktCO2e_pt_{pt}_{self.sector}_{self.ghg}_{self.fit_to_data}')
                 for pt in PT if pt != PT.XX}
+
+    @varkey_property()
+    def ktCO2e_ca_w_noise(self) -> AnnualKey:
+        return self.annual_key(f'ktCO2e_ca_w_noise_{self.sector}_{self.ghg}_{self.fit_to_data}')
+
 
     @varkey_property()
     def nir_ca_key(self) -> GeneralKey:
@@ -155,26 +181,26 @@ class Sector_GHG_Observation(ModelElement):
         if not keys:
             raise NotImplementedError()
 
-        dist_keys = []
+        contrib_dists = []
         for key in keys:
             if key not in ws.dist.annual:
                 raise NotImplementedError(key)
-            dist_keys.append(ws.dist.annual[key])
+            contrib_dists.append(ws.dist.annual[key])
 
-        if len(dist_keys) == 1:
+        if len(contrib_dists) == 1:
             # Preserve the exact contributor distribution (e.g. a
             # TruncatedNormal from LinearTrend_ModelElement) rather than
             # converting it to a moment-matched approximation.
-            return dist_keys[0]
+            return contrib_dists[0]
 
         loc = jnp.zeros(())
         ssq = jnp.zeros(())
-        for dist_key in dist_keys:
+        for contrib_dist in contrib_dists:
             try:
-                mean = dist_key.mean
-                variance = dist_key.variance
+                mean = contrib_dist.mean
+                variance = contrib_dist.variance
             except Exception as err:
-                raise NotImplementedError(dist_key) from err
+                raise NotImplementedError(contrib_dist) from err
             loc = loc + mean
             ssq = ssq + variance
 
@@ -197,6 +223,7 @@ class Sector_GHG_Observation(ModelElement):
     @access_annual(_contributors, annual_shape=[])
     @define_annual(ktCO2e_ca, annual_shape=[])
     @define_annual(ktCO2e_pt, annual_shape=[])
+    @define_annual(ktCO2e_ca_w_noise, annual_shape=[], posterior_only=True)
     def model_element_postprocess(self, ws:Workspace):
 
         # nir key
@@ -229,9 +256,13 @@ class Sector_GHG_Observation(ModelElement):
             else:
                 raise NotImplementedError()
 
-        assert len(self.ktCO2e_ca_contributors) == 1
+        assert len(self.ktCO2e_ca_contributors) == 2 # ca, ca_w_noise
         ws.dist.annual[self.ktCO2e_ca] = self._aggregate_contributors(
                 self.ktCO2e_ca_contributors['ca'], ws)
+
+        if ws.phase == Phase.Posterior:
+            ws.dist.annual[self.ktCO2e_ca_w_noise] = self._aggregate_contributors(
+                    self.ktCO2e_ca_contributors['ca_w_noise'], ws)
 
 
 class Sector_Sum_Over_GHG(ModelElement):
@@ -297,11 +328,11 @@ class Sector_Sum_Over_GHG(ModelElement):
     def model_element_postprocess(self, ws:Workspace):
         if ws.phase == Phase.Posterior:
             for ii, (pt, key) in enumerate(self.ktCO2e_pt.items()):
-                ws.val.annual[key] = custom_sum(
+                ws.val.annual[key] = _custom_sum(
                         ws.val.annual[ikey] for ikey in self.ktCO2e_pt_contributors[pt])
 
             assert len(self.ktCO2e_ca_contributors) == 1
-            ws.val.annual[self.ktCO2e_ca] = custom_sum(
+            ws.val.annual[self.ktCO2e_ca] = _custom_sum(
                     ws.val.annual[key] for key in self.ktCO2e_ca_contributors['ca'])
 
 
@@ -358,7 +389,7 @@ class Sum_Over_Sectors(ModelElement):
                 ws.val.annual[self.ktCO2e_ca] = jnp.zeros(
                         (ws.n_years,) + ws.mcmc_broadcast_shape)
             else:
-                ws.val.annual[self.ktCO2e_ca] = custom_sum(totals)
+                ws.val.annual[self.ktCO2e_ca] = _custom_sum(totals)
 
 
 class SPE_Cashflow(ModelElement):
@@ -417,13 +448,13 @@ class SPE_Cashflow(ModelElement):
 
             net_summands:dict[SPE, list[jnp.ndarray]] = {}
             for (src, dst), sum_args in flow_summands.items():
-                net_flow = custom_sum(sum_args)
+                net_flow = _custom_sum(sum_args)
                 ws.val.annual[self.net_flow_keys[src, dst]] = net_flow
                 net_summands.setdefault(src, []).append(-net_flow)
                 net_summands.setdefault(dst, []).append(net_flow)
 
             for spe, net_args in net_summands.items():
-                net = custom_sum(net_args)
+                net = _custom_sum(net_args)
                 ws.val.annual[self.net_annual_keys[spe]] = net
 
 
@@ -583,8 +614,9 @@ class NIR_ScenarioModel(ScenarioModel):
                     sgo = self.sector_ghg_observations[sector, ghg]
 
                 sgo.add_contributor(
-                        pt_key_d,
-                        nme.ktCO2e_emissions_ca[sector, ghg])
+                        pt_key_d=pt_key_d,
+                        ca_key=nme.ktCO2e_emissions_ca[sector, ghg],
+                        ca_w_noise_key=nme.ktCO2e_emissions_ca_w_noise[sector, ghg])
 
             # end for (sector, ghg)
         # end for (elem_id, elem)
@@ -705,27 +737,16 @@ class NIR_ScenarioModel(ScenarioModel):
         rval = float(jnp.mean(total_ems[idx_2050] < 0))
         return rval
 
-    def _sector_ghg_subtotal_keys(self) -> dict[IPCC_Sector, dict[GHG, AnnualKey]]:
+    def _sector_ghg_subtotals_w_noise_keys(self) -> dict[IPCC_Sector, dict[GHG, AnnualKey]]:
         rval = {sector: {} for sector in IPCC_Sector}
         for (sector, ghg), elem in self.sector_ghg_observations.items():
-            rval[sector][ghg] = elem.ktCO2e_ca
-        return rval
-
-    def _sector_region_ghg_subtotal_keys(self):
-        rval = {
-                (sector, pt): {}
-                for sector in IPCC_Sector for pt in PT if PT != PT.XX}
-        real_PTs = [pt for pt in PT if pt != PT.XX]
-        for (sector, ghg), elem in self.sector_ghg_observations.items():
-            for pt in real_PTs:
-                rval[sector, pt][ghg] = elem.ktCO2e_pt[pt]
+            rval[sector][ghg] = elem.ktCO2e_ca_w_noise
         return rval
 
     def add_element_prenir_2025_m04(self):
         from .nir2025_model import NIR2025_ModelElement
         nir_years_key = None
         sector_ghg_nir_keys = {}
-        real_PTs = [pt for pt in PT if pt != PT.XX]
         for (sector, ghg) in self.sector_ghg_observations:
             nir_elem = NIR2025_ModelElement(
                     sector=sector,
@@ -733,11 +754,7 @@ class NIR_ScenarioModel(ScenarioModel):
                     report_emissions=False)
             nir_years_key = nir_elem.years_key
             self.add_element(nir_elem, mcmc_group=None)
-
-            sector_ghg_nir_keys[sector, ghg] = {}
-            sector_ghg_nir_keys[sector, ghg][PseudoRegion.NationalTotal] = nir_elem.ca_key
-            for pt in real_PTs:
-                sector_ghg_nir_keys[sector, ghg][pt] = nir_elem.pt_keys[pt]
+            sector_ghg_nir_keys[sector, ghg] = nir_elem.ca_key
 
         assert nir_years_key is not None
         self.add_element(
@@ -746,8 +763,7 @@ class NIR_ScenarioModel(ScenarioModel):
                     months_ahead=4,
                     nir_years_key=nir_years_key,
                     sector_ghg_nir_keys=sector_ghg_nir_keys,
-                    sector_ghg_subtotal_keys=self._sector_ghg_subtotal_keys(),
-                    sector_region_ghg_subtotal_keys=self._sector_region_ghg_subtotal_keys(),
+                    sector_ghg_subtotal_keys=self._sector_ghg_subtotals_w_noise_keys(),
                     expect_all_sectors=self.expect_all_sectors),
                 mcmc_group=None)
 

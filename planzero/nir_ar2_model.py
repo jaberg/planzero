@@ -561,6 +561,14 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         rval[self.sector, self.ghg] = self.ktCO2e_pt_keys
         return rval
 
+    @property
+    def ktCO2e_emissions_ca_w_noise(
+            self,
+            ) -> dict[tuple[IPCC_Sector, GHG], AnnualKey]:
+        rval = {}
+        rval[self.sector, self.ghg] = self.ktCO2e_ca_key_w_noise
+        return rval
+
 
 class LinearTrend_ScenarioModel(NIR_ScenarioModel):
 

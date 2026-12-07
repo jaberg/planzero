@@ -10,7 +10,7 @@ from .nir_ar2_model import (
     variance_relative_errors,
 )
 from .nir_model import NIR_ScenarioModel
-from .scenario_model import registry_compute_model
+from .scenario_model import compute_model, registry_compute_model
 
 
 def test_sector_ghg(
@@ -22,6 +22,7 @@ def test_sector_ghg(
     variance_rel_tolerance=0.70,
     variance_floor=1.0, # ktCO2e^2, i.e. a standard deviation of 1 ktCO2e
     min_fraction_within_tolerance=0.8,
+    use_registry=True,
     ):
 
     model = NIR_ScenarioModel(
@@ -34,25 +35,19 @@ def test_sector_ghg(
     snorm_elem = LinearTrend_ModelElement(
                 sector=sector,
                 ghg=ghg)
-    model.add_element(snorm_elem)
+    model.add_element(
+            snorm_elem,
+            mcmc_group = f'{sector.value}_{ghg.value}')
 
     model.add_emissions_sums()
     model.add_element_prenir_2025_m04()
 
-    # comp = compute_model(model, seed_or_key=1)
-    comp = registry_compute_model(model=model,
-                                  model_name='test_nir_ar2_model',
-                                  seed=1)
-
-    predicted_ca_std = np.std(
-        comp.ndarray_d[snorm_elem.ktCO2e_ca_key], axis=1)
-    predicted_ca_mean = np.mean(
-        comp.ndarray_d[snorm_elem.ktCO2e_ca_key], axis=1)
-
-    nir2025_elem = comp.model.model_elements[
-        f'NIR2025_ModelElement_{sector.value}_{ghg.value}']
-    reference_ca_std = np.std(comp.ndarray_d[nir2025_elem.ca_key], axis=1)
-    reference_ca_mean = np.mean(comp.ndarray_d[nir2025_elem.ca_key], axis=1)
+    if use_registry:
+        comp = registry_compute_model(model=model,
+                                      model_name='test_nir_ar2_model',
+                                      seed=42)
+    else:
+        comp = compute_model(model, seed_or_key=1)
 
     n_reference_years = 34
     target_masks = {}
@@ -84,12 +79,13 @@ def test_sector_ghg(
             sector, ghg, variance_failures,)
 
     prenir_elem = comp.model.model_elements['PreNIR-2025-m4']
-    for (key_sector, key_ghg, key_region), var_key in prenir_elem.kl_keys.items():
+    for (key_sector, key_ghg), var_key in prenir_elem.kl_keys.items():
         if key_sector == sector and key_ghg == ghg:
             divergence = comp.ndarray_d[var_key]
+            print(divergence)
             assert divergence.shape == (1,)
             assert divergence[0] < divergence_tolerance, (
-                divergence, key_sector, key_ghg, key_region)    
+                divergence, key_sector, key_ghg)
 
 
 def test_mining_n2o():
@@ -132,12 +128,21 @@ def test_carbonblack_CO2():
         ghg=GHG.CO2)
 
 
+def test_nonenergy_CO2():
+    test_sector_ghg(
+        IPCC_Sector.Non_Energy_Products_from_Fuels_and_Solvent_Use,
+        ghg=GHG.CO2,
+        use_registry=False)
+
+
 def _all_pairs():
+    rval = []
     nz = near_zero_sector_ghgs()
     for sector in IPCC_Sector:
         for ghg in GHG:
             if (sector, ghg) not in nz:
-                yield (sector, ghg)
+                rval.append((sector, ghg))
+    return rval
 
 
 @pytest.mark.parametrize("sector_ghg", _all_pairs())
