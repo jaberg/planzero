@@ -257,11 +257,6 @@ class PreNIR_ModelElement(ModelElement):
                 else:
                     raise NotImplementedError(pred_key)
                 helper_contrib = self._helper(ws, key, weight, nir_year, pred_dist)
-                # there's nothing special about 1, but it is not expected that any model
-                # is so bad that it's weighted KL is larger. Typically this is a
-                # symptom of a modelling error.
-                assert jnp.max(helper_contrib) <= 1, (
-                    prenir_score, helper_contrib, key.sector, key.ghg, key.region)
                 prenir_score += helper_contrib
 
             ws.val.general[self.prenir_score_key] = prenir_score

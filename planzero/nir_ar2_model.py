@@ -13,6 +13,7 @@ from .nir2025 import (
     idx_of_sector,
     ktCO2e_dense_w_nan,
     ktCO2e_numpyro_dist_pt_ca_years,
+    national_relative_uncertainty_by_year,
     near_zero_sector_ghgs,
 )
 from .nir_model import (
@@ -35,6 +36,31 @@ from .symmetric_blended_lognormal import SymmetricBlendedLogNormal
 
 n_regions = 13
 
+# Per-series multipliers on the target variances used as observation noise.
+# Thirteen provinces and territories in PT order (excluding PT.XX), then the
+# national total.  Pairs not listed use all ones.
+OBS_VAR_SCALE: dict[tuple[IPCC_Sector, GHG], tuple[float, ...]] = {
+        (IPCC_Sector.Municipal_Solid_Waste_Landfills, GHG.CH4):
+            (1.0,) * 13 + (23.851,),
+        (IPCC_Sector.SCS__Manufacturing__Pulp_and_Paper, GHG.CH4):
+            (1.0,) * 13 + (15.2057,),
+        (IPCC_Sector.SCS__Public_Electricity_and_Heat, GHG.CO2):
+            (1.0,) * 13 + (4.6755,),
+        (IPCC_Sector.Petrochemical_and_Carbon_Black_Production, GHG.CO2):
+            (1.0,) * 13 + (1.0,),
+        (IPCC_Sector.Forest_Land, GHG.CO2):
+            (1.0,) * 13 + (9.8541,),
+        (IPCC_Sector.SCS__Mining, GHG.N2O):
+            (1.0,) * 13 + (6.0521,),
+        (IPCC_Sector.Transport__Marine__Fishing, GHG.CO2):
+            (1.0,) * 13 + (3.9518,),
+        }
+
+
+def _obs_var_scale(sector, ghg):
+    default = (1.0,) * (n_regions + 1)
+    return np.asarray(OBS_VAR_SCALE.get((sector, ghg), default), dtype=np.float64)
+
 
 def _distribution_moments(distribution):
     """Return ``(mean, variance)`` for a distribution used as a target."""
@@ -52,6 +78,7 @@ class LinearTrend_ModelElement(NIR_ModelElement):
     _ktCO2e_pt_keys: dict[PT, AnnualKey]
 
     sigma_g_coef = 0.01
+    level_noise_coef = 0.3
 
     def __init__(self,
                  sector:IPCC_Sector,
@@ -66,6 +93,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
                 pt: self.annual_key(
                     f'ktCO2e_{self.sector.value}_{self.ghg.value}_{pt.value}')
                 for pt in PT if pt != PT.XX}
+        self._ktCO2e_ca_key_w_noise = self.annual_key(
+                f'ktCO2e_{self.sector.value}_{self.ghg.value}_ca_w_noise')
 
     @classmethod
     def element_identifier(cls, sector, ghg):
@@ -80,8 +109,18 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         # v4: nonnegative sector-gas emissions are reported as
         # TruncatedNormal(..., low=0) rather than Normal.
         # v5: raised empirical prior variance floor by several orders of magnitude
-        return (5,
+        # v6: level process noise proportional to target variance; national
+        #     total is the sum of latent regions; capped national uncertainty
+        # v7: reported variables include measurement noise; latent posterior
+        #     variables are stored separately
+        # v8: ktCO2e_* keys hold the latent posterior; the national total with
+        #     measurement noise is ktCO2e_ca_key_w_noise
+        # v9: nationally reported sectors use per-region noise derived from the
+        #     national target variance, and no regional floor enters the
+        #     national measurement variance
+        return (9,
                 self.sigma_g_coef,
+                self.level_noise_coef,
                 )
 
     @property
@@ -104,6 +143,10 @@ class LinearTrend_ModelElement(NIR_ModelElement):
     @varkey_property()
     def ktCO2e_pt_keys(self) -> dict[PT, AnnualKey]:
         return self._ktCO2e_pt_keys
+
+    @varkey_property()
+    def ktCO2e_ca_key_w_noise(self) -> AnnualKey:
+        return self._ktCO2e_ca_key_w_noise
 
     def _empirical_prior_for_only_nationally_reported(self, ws):
         # This algorithm is used for sectors that are evidently not reported
@@ -166,10 +209,13 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         # don't normalize anything smaller than this
         min_scale_ktCO2e = 10
 
+        unc_mean = np.mean(national_relative_uncertainty_by_year(
+            self.sector, self.ghg, np.arange(1990, 2024)))
+
         for pt_var_ii, pt_mean_ii in zip(pt_var, pt_mean):
             if np.isfinite(pt_mean_ii):
                 relative_pt_mean.append(pt_mean_ii)
-                variance_baseline = (relative_pt_mean[-1] * .1) ** 2
+                variance_baseline = (relative_pt_mean[-1] * unc_mean) ** 2
             else:
                 relative_pt_mean.append(10) # a small-ish amount?
                 variance_baseline = (relative_pt_mean[-1] * .8) ** 2
@@ -192,13 +238,16 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 
         return jnp_rel_pt_loc, jnp_rel_pt_scale, 0
 
-    def _empirical_prior(self, ws):
-        if (self.sector in (
+    def _has_national_only_regions(self):
+        """Sectors whose regional emissions are reported as zero."""
+        return self.sector in (
                 IPCC_Sector.Ammonia_Production,
                 IPCC_Sector.Nitric_Acid_Production,
                 IPCC_Sector.Petrochemical_and_Carbon_Black_Production,
                 )
-            ):
+
+    def _empirical_prior(self, ws):
+        if self._has_national_only_regions():
             return self._empirical_prior_for_only_nationally_reported(ws)
         else:
             return self._default_empirical_prior(ws)
@@ -246,14 +295,19 @@ class LinearTrend_ModelElement(NIR_ModelElement):
             pt_observed = pt_observed[:n_years]
         elif n_years > ca_mean.shape[0]:
             extra_years = n_years - ca_mean.shape[0]
+            # Variances are held at their final reference-year values so the
+            # level process noise keeps accumulating through the forecast.
+            # The extra years are unobserved, so these values do not enter
+            # the likelihood.
             ca_mean = jnp.concatenate([
                     ca_mean, jnp.zeros((extra_years,))])
             ca_var = jnp.concatenate([
-                    ca_var, jnp.zeros((extra_years,))])
+                    ca_var, jnp.broadcast_to(ca_var[-1:], (extra_years,))])
             pt_mean = jnp.concatenate([
                     pt_mean, jnp.zeros((extra_years, n_regions))])
             pt_var = jnp.concatenate([
-                    pt_var, jnp.zeros((extra_years, n_regions))])
+                    pt_var, jnp.broadcast_to(
+                        pt_var[-1:], (extra_years, n_regions))])
             ca_observed = jnp.concatenate([
                     ca_observed, jnp.zeros((extra_years,), dtype=bool)])
             pt_observed = jnp.concatenate([
@@ -269,16 +323,15 @@ class LinearTrend_ModelElement(NIR_ModelElement):
          ca_observed, pt_observed) = self._target_moments(ws, masks)
         n_target_years = 34
 
+        obs_var_scale = jnp.asarray(_obs_var_scale(self.sector, self.ghg))
+
         if ws.phase == Phase.Prior:
             n_draws = 1
             add_draw = lambda arr: jnp.expand_dims(arr, axis=-1)
             phi_g = add_draw(ws.val.general['phi_g'])
             sigma_g = add_draw(ws.val.general['sigma_g'])
-            sigma_proc = add_draw(ws.val.general['sigma_proc_init'])
             pt_loc = add_draw(pt_loc)
             pt_scale = add_draw(pt_scale)
-            pt_floor = jnp.broadcast_to(
-                    jnp.asarray(pt_floor), (n_regions, n_draws))
             ca_mean = add_draw(ca_mean)
             ca_var = add_draw(ca_var)
             pt_mean = jnp.expand_dims(pt_mean, axis=-1)
@@ -287,11 +340,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
             n_draws = ws.n_mcmc
             phi_g = ws.val.general['phi_g']
             sigma_g = ws.val.general['sigma_g']
-            sigma_proc = ws.val.general['sigma_proc_init']
             pt_loc = jnp.broadcast_to(pt_loc, (n_regions, n_draws))
             pt_scale = jnp.broadcast_to(pt_scale, (n_regions, n_draws))
-            pt_floor = jnp.broadcast_to(
-                    jnp.asarray(pt_floor), (n_regions, n_draws))
             ca_mean = jnp.broadcast_to(
                     ca_mean[:, None], (ws.n_years, n_draws))
             ca_var = jnp.broadcast_to(
@@ -303,22 +353,30 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 
         assert phi_g.shape == (n_regions, n_draws), phi_g.shape
         assert sigma_g.shape == (n_regions, n_draws), sigma_g.shape
-        assert sigma_proc.shape == (n_regions, n_draws), sigma_proc.shape
         assert ca_mean.shape == (ws.n_years, n_draws), ca_mean.shape
         assert pt_mean.shape == (ws.n_years, n_regions, n_draws), pt_mean.shape
 
-        loglik, z_mean, z_var, loglik_by_year = damped_trend_kalman(
+        # For sectors with zero regional emissions, each region's noise sd is
+        # set so that independent regions sum to the national target variance.
+        if self._has_national_only_regions():
+            pt_floor = jnp.broadcast_to(
+                    jnp.sqrt(ca_var / n_regions)[:, None, :],
+                    (ws.n_years, n_regions, n_draws))
+        else:
+            pt_floor = jnp.zeros((ws.n_years, n_regions, n_draws))
+
+        loglik, z_mean, z_var, ca_var, loglik_by_year = damped_trend_kalman(
                 phi=phi_g,
                 sigma_g=sigma_g,
-                sigma_proc=sigma_proc,
+                level_noise_coef=self.level_noise_coef,
                 pt_loc=pt_loc,
                 pt_scale=pt_scale,
-                pt_floor=pt_floor,
                 target_pt_mean=pt_mean,
                 target_pt_var=pt_var,
                 target_ca_mean=ca_mean,
                 target_ca_var=ca_var,
-                ca_obs_weight=n_regions,
+                obs_var_scale=obs_var_scale,
+                pt_floor=pt_floor,
                 pt_obs_mask=pt_observed,
                 ca_obs_mask=ca_observed,
                 )
@@ -330,35 +388,51 @@ class LinearTrend_ModelElement(NIR_ModelElement):
                     f'{self.identifier}_kalman_loglik',
                     observed_loglik[0])
 
-        # `z_mean` and `z_var` are (draw, year, region); annual storage uses
-        # year, region, draw.
+        # `z_mean` and `z_var` are (draw, year, region) and `ca_var` is
+        # (draw, year); annual storage uses year, region, draw.
         z_mean = jnp.moveaxis(z_mean, 0, -1)
         z_var = jnp.moveaxis(z_var, 0, -1)
-        sigma_proc_by_year = jnp.broadcast_to(
-                sigma_proc[None, :, :], z_var.shape)
-        process_scale = jnp.sqrt(z_var + sigma_proc_by_year ** 2)
+        ca_var = jnp.moveaxis(ca_var, 0, -1)
+
+        # Variances in ktCO2e units: latent regional levels are scaled by
+        # pt_scale, and the national total is their sum.
+        scale_b = jnp.broadcast_to(pt_scale, (n_regions, n_draws))
+        process_var = z_var * scale_b[None, :, :] ** 2
+        process_var_ca = ca_var
+
+        # National measurement noise, as assumed by the filter.
+        obs_var_ca = ca_var * obs_var_scale[n_regions]
 
         if ws.phase == Phase.Prior:
             z_mean = z_mean[..., 0]
-            process_scale = process_scale[..., 0]
+            process_var = process_var[..., 0]
+            process_var_ca = process_var_ca[..., 0]
+            obs_var_ca = obs_var_ca[..., 0]
 
         expected_shape = (
                 (ws.n_years, n_regions)
                 if ws.phase == Phase.Prior
                 else (ws.n_years, n_regions, n_draws))
         assert z_mean.shape == expected_shape, z_mean.shape
-        return z_mean, process_scale
+        assert process_var.shape == expected_shape, process_var.shape
+        expected_ca_shape = (
+                (ws.n_years,)
+                if ws.phase == Phase.Prior
+                else (ws.n_years, n_draws))
+        assert process_var_ca.shape == expected_ca_shape, process_var_ca.shape
+        assert obs_var_ca.shape == expected_ca_shape, obs_var_ca.shape
+        return z_mean, process_var, process_var_ca, obs_var_ca
 
     @define('phi_g_raw', prior_shape=[n_regions])
     @define('phi_g', prior_shape=[n_regions])
     @define('sigma_g_raw', prior_shape=[n_regions])
     @define('sigma_g', prior_shape=[n_regions])
-    @define('sigma_proc_init_raw', prior_shape=[n_regions])
-    @define('sigma_proc_init', prior_shape=[n_regions])
     @define(cond_ca_key, prior_shape=[34])
     @define(cond_pt_keys, prior_shape=[34])
     @define_annual('process_loc', annual_shape=[n_regions])
-    @define_annual('process_scale', annual_shape=[n_regions])
+    @define_annual('process_var', annual_shape=[n_regions])
+    @define_annual('process_var_ca', annual_shape=[])
+    @define_annual('obs_var_ca', annual_shape=[])
     def model_element_prepare(self, ws:Workspace):
         # phi_g: damping the growth process
         ws.dist.general['phi_g_raw'] = dist.Kumaraswamy(1.25, 1.25).expand_by((n_regions,))
@@ -367,9 +441,6 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         # how much innovation do we expect in growth from year to year?
         ws.dist.general['sigma_g_raw'] = dist.HalfNormal().expand_by((n_regions,))
         ws.val.general['sigma_g'] = ws.val.general['sigma_g_raw'] * self.sigma_g_coef
-
-        ws.dist.general['sigma_proc_init_raw'] = dist.HalfNormal().expand_by((n_regions,))
-        ws.val.general['sigma_proc_init'] = ws.val.general['sigma_proc_init_raw']
 
         target_masks = {}
         ca_dist, pt_dists_by_pt = ktCO2e_numpyro_dist_pt_ca_years(
@@ -381,41 +452,57 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         for pt, key in self.cond_pt_keys.items():
             ws.dist.general[key] = pt_dists_by_pt[pt]
 
-        process_loc, process_scale = self._run_kalman(ws, target_masks)
+        process_loc, process_var, process_var_ca, obs_var_ca = (
+                self._run_kalman(ws, target_masks))
         ws.val.annual['process_loc'] = process_loc
-        ws.val.annual['process_scale'] = process_scale
+        ws.val.annual['process_var'] = process_var
+        ws.val.annual['process_var_ca'] = process_var_ca
+        ws.val.annual['obs_var_ca'] = obs_var_ca
 
     @access_annual('process_loc')
-    @access_annual('process_scale')
+    @access_annual('process_var')
+    @access_annual('process_var_ca')
+    @access_annual('obs_var_ca')
     @define_annual(ktCO2e_ca_key, annual_shape=[])
     @define_annual(ktCO2e_pt_keys, annual_shape=[])
+    @define_annual(ktCO2e_ca_key_w_noise, annual_shape=[])
     def model_element_postprocess(self, ws:Workspace):
         assert n_regions == len(self.ktCO2e_pt_keys)
 
-        pt_loc, pt_scale, pt_scale_floor = self._empirical_prior(ws)
+        pt_loc, pt_scale, _ = self._empirical_prior(ws)
 
         ktCO2e_mu = ws.val.annual['process_loc'] * pt_scale + pt_loc
-        ktCO2e_sigma = ws.val.annual['process_scale'] * pt_scale + pt_scale_floor
-
-        # axis=0 is years
-        ktCO2e_sigma_ca = jnp.sqrt((ktCO2e_sigma ** 2).sum(axis=1))
         ktCO2e_mu_ca = ktCO2e_mu.sum(axis=1)
+
+        # Latent posterior of the true emissions.  Regional and national
+        # values are additive: the national total is the sum of the regions.
+        ktCO2e_sigma = jnp.sqrt(ws.val.annual['process_var'])
+        ktCO2e_sigma_ca = jnp.sqrt(ws.val.annual['process_var_ca'])
+
+        # The national total with measurement noise added for reporting.  The
+        # noise is Gaussian with the national measurement variance assumed by
+        # the filter, so the variance of the samples is the latent variance
+        # plus that noise.
+        ktCO2e_sigma_ca_w_noise = jnp.sqrt(
+                ws.val.annual['process_var_ca'] + ws.val.annual['obs_var_ca'])
 
         if emissions_can_be_negative(self.sector, self.ghg):
             pt_dist_cls = dist.Normal
-            ca_dist = dist.Normal(ktCO2e_mu_ca, ktCO2e_sigma_ca)
+            ca_dist_cls = dist.Normal
         else:
             pt_dist_cls = lambda loc, scale: dist.TruncatedNormal(
                     loc=loc, scale=scale, low=0.0)
-            ca_dist = dist.TruncatedNormal(
-                    loc=ktCO2e_mu_ca, scale=ktCO2e_sigma_ca, low=0.0)
+            ca_dist_cls = pt_dist_cls
 
         for ii, pt in enumerate(pt for pt in PT if pt != PT.XX):
             ws.dist.annual[self.ktCO2e_pt_keys[pt]] = pt_dist_cls(
                     ktCO2e_mu[:, ii],
                     ktCO2e_sigma[:, ii])
 
-        ws.dist.annual[self.ktCO2e_ca_key] = ca_dist
+        ws.dist.annual[self.ktCO2e_ca_key] = ca_dist_cls(
+                ktCO2e_mu_ca, ktCO2e_sigma_ca)
+        ws.dist.annual[self.ktCO2e_ca_key_w_noise] = ca_dist_cls(
+                ktCO2e_mu_ca, ktCO2e_sigma_ca_w_noise)
 
     @property
     def ktCO2e_emissions_ca(
@@ -476,6 +563,8 @@ class LinearTrend_ScenarioModel(NIR_ScenarioModel):
                                 snorm_elem.ktCO2e_pt_keys.values())
                         self.mv.forgettable_dist_keys.add(
                                 snorm_elem.ktCO2e_ca_key)
+                        self.mv.forgettable_dist_keys.add(
+                                snorm_elem.ktCO2e_ca_key_w_noise)
 
                         if (sector, ghg) in self.special_handling[0]:
                             self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(

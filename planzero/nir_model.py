@@ -351,8 +351,14 @@ class Sum_Over_Sectors(ModelElement):
     @define_annual(ktCO2e_ca, annual_shape=[], posterior_only=True)
     def model_element_postprocess(self, ws:Workspace):
         if ws.phase == Phase.Posterior:
-            ws.val.annual[self.ktCO2e_ca] = custom_sum(
-                    ws.val.annual[key] for key in self.sector_totals.values())
+            totals = [ws.val.annual[key] for key in self.sector_totals.values()]
+            if len(totals) == 0:
+                # No contributing sectors, e.g. a LULUCF-only model when
+                # excluding LULUCF: the total is zero.
+                ws.val.annual[self.ktCO2e_ca] = jnp.zeros(
+                        (ws.n_years,) + ws.mcmc_broadcast_shape)
+            else:
+                ws.val.annual[self.ktCO2e_ca] = custom_sum(totals)
 
 
 class SPE_Cashflow(ModelElement):

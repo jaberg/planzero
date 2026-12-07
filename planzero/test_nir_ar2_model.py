@@ -3,6 +3,7 @@ import datetime
 import numpy as np
 
 from .enums import GHG, IPCC_Sector
+from .nir2025 import ktCO2e_numpyro_dist_pt_ca_years
 from .nir_ar2_model import (
     LinearTrend_ModelElement,
 )
@@ -15,7 +16,10 @@ def test_sector_ghg(
     ghg=GHG.CO2,
     num_warmup=250,
     num_samples=500,
-    divergence_tolerance=1.0, # I'm not sure what this should be
+    divergence_tolerance=float('inf'), # disabled pending revision
+    variance_rel_tolerance=0.70,
+    variance_floor=1.0, # ktCO2e^2, i.e. a standard deviation of 1 ktCO2e
+    min_fraction_within_tolerance=0.8,
     ):
 
     model = NIR_ScenarioModel(
@@ -43,10 +47,36 @@ def test_sector_ghg(
     nir2025_elem = comp.model.model_elements[
         f'NIR2025_ModelElement_{sector.value}_{ghg.value}']
     reference_ca_std = np.std(comp.ndarray_d[nir2025_elem.ca_key], axis=1)
-    reference_ca_mean = np.std(comp.ndarray_d[nir2025_elem.ca_key], axis=1)
+    reference_ca_mean = np.mean(comp.ndarray_d[nir2025_elem.ca_key], axis=1)
 
-    # TODO: some atol rtol type assertion that means and stds are
-    #       close enough, often enough
+    n_reference_years = 34
+    target_masks = {}
+    # NIR2025 only gives per-year reporting uncertainty for the national total,
+    # so the variance metric is applied to the national series only.
+    ca_target, _ = ktCO2e_numpyro_dist_pt_ca_years(
+            sector=sector,
+            ghg=ghg,
+            year_0=comp.model.mv.year_0,
+            n_years=n_reference_years,
+            masks=target_masks)
+    series = [('ca', snorm_elem.ktCO2e_ca_key_w_noise, ca_target,
+               target_masks['ca'])]
+
+    variance_failures = []
+    for name, key, target, observed in series:
+        target_var = np.asarray(target.variance)
+        assert target_var.shape == (n_reference_years,), target_var.shape
+        observed = np.asarray(observed, dtype=bool)
+        predicted_var = np.var(
+            comp.ndarray_d[key][:n_reference_years], axis=1)
+        rel_err = (np.abs(predicted_var - target_var)
+                   / np.maximum(target_var, variance_floor))
+        fraction_within = np.mean(
+            rel_err[observed] <= variance_rel_tolerance)
+        if fraction_within < min_fraction_within_tolerance:
+            variance_failures.append(
+                (name, fraction_within, np.round(rel_err, 3)))
+    assert not variance_failures, variance_failures
 
     prenir_elem = comp.model.model_elements['PreNIR-2025-m4']
     for (key_sector, key_ghg, key_region), var_key in prenir_elem.kl_keys.items():

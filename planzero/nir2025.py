@@ -381,6 +381,30 @@ def _ktCO2e_numpyro_dist_pt_ca_years_nonneg(
     return mu_ca, rolloff_ca, unc, mu_pt, roll_pt, rel_pt
 
 
+def national_relative_uncertainty_by_year(
+        sector:IPCC_Sector,
+        ghg:GHG,
+        years:np.ndarray,
+        ) -> np.ndarray:
+    """National relative uncertainty, interpolated linearly by year.
+
+    Capped at 250% for numeric stability.
+    """
+    pc_unc_2023 = uncertainty_percent_by_IPCC_Sector_GHG_2023().get(
+        (sector, ghg), 100.0)
+    pc_unc_1990 = uncertainty_percent_by_IPCC_Sector_GHG_1990().get(
+        (sector, ghg), 100.0)
+    if not np.isfinite(pc_unc_2023):
+        pc_unc_2023 = 100.0
+    if not np.isfinite(pc_unc_1990):
+        pc_unc_1990 = 100.0
+    unc = np.interp(
+        years,
+        [1990., 2023.],
+        [pc_unc_1990, pc_unc_2023]) / 100.
+    return np.clip(unc, 0.01, 2.50)
+
+
 def ktCO2e_numpyro_dist_pt_ca_years(
         sector:IPCC_Sector,
         ghg:GHG,
@@ -432,19 +456,7 @@ def ktCO2e_numpyro_dist_pt_ca_years(
             for pp, pt in enumerate(real_pts)
             }
 
-    pc_unc_2023 = uncertainty_percent_by_IPCC_Sector_GHG_2023().get(
-        (sector, ghg), 100.0)
-    pc_unc_1990 = uncertainty_percent_by_IPCC_Sector_GHG_1990().get(
-        (sector, ghg), 100.0)
-    if not np.isfinite(pc_unc_2023):
-        pc_unc_2023 = 100.0
-    if not np.isfinite(pc_unc_1990):
-        pc_unc_1990 = 100.0
-    unc = np.interp(
-        years,
-        [1990., 2023.],
-        [pc_unc_1990, pc_unc_2023]) / 100.
-    unc = np.maximum(unc, 0.01)
+    unc = national_relative_uncertainty_by_year(sector, ghg, years)
 
     if emissions_can_be_negative(sector, ghg):
         only_positive_support = False
