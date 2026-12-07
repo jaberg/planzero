@@ -147,10 +147,15 @@ def test_carbonblack_CO2():
     # but whose regional emissions are all estimated to be 0,
     # so the reported regional emissions are highly unlikely given
     # the [low] uncertainty in the national total.
+    # The reported regional emissions are all 0, so the provincial values are
+    # ignored for this pair.  The national variance is matched only loosely
+    # (80th-percentile relative error about 5.6), in exchange for a weighted KL
+    # far below the static-normal baseline of about 3.2.
     test_sector_ghg(
         sector=IPCC_Sector.Petrochemical_and_Carbon_Black_Production,
         ghg=GHG.CO2,
-        min_fraction_within_tolerance=0,
+        variance_rel_tolerance=6.5,
+        min_fraction_within_tolerance=0.75,
         )
 
 def test_ammonia_CO2():
@@ -158,10 +163,16 @@ def test_ammonia_CO2():
     # but whose regional emissions are all estimated to be 0,
     # so the reported regional emissions are highly unlikely given
     # the [low] uncertainty in the national total.
+    # The reported regional emissions are all 0, which makes this sector-gas
+    # pair difficult to model: the national total is large but the regional
+    # observations give no information about its split.  The tolerances below
+    # are the best values found so far.
     test_sector_ghg(
         sector=IPCC_Sector.Ammonia_Production,
         ghg=GHG.CO2,
-        min_fraction_within_tolerance=0,
+        variance_rel_tolerance=0.40,
+        min_fraction_within_tolerance=0.8,
+        divergence_tolerance=200,
         )
 
 

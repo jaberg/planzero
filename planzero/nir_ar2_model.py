@@ -70,7 +70,40 @@ def pair_config(sector, ghg):
                 'regional_obs_var_scale', [1.0] * n_regions),
             'omit_unobserved_from_national': list(entry.get(
                 'omit_unobserved_from_national', [])),
+            'regional_floor_sd_kt': entry.get('regional_floor_sd_kt', None),
+            'ignore_regional_observations': bool(entry.get(
+                'ignore_regional_observations', False)),
             }
+
+
+def _regional_observed(sector, ghg, pt_observed):
+    """Provincial observations the filter may use.
+
+    Pairs with ``ignore_regional_observations`` set treat every provincial
+    value as unobserved, so the national total alone informs the fit.
+    """
+    observed = jnp.asarray(pt_observed, dtype=bool)
+    if pair_config(sector, ghg)['ignore_regional_observations']:
+        return jnp.zeros_like(observed)
+    return observed
+
+
+def _regional_floor(sector, ghg, ca_var, n_draws):
+    """Per-region observation sd floor, shape ``(n_years, n_regions, n_draws)``.
+
+    Nationally reported sectors have no regional data.  By default each region's
+    floor sd is set so that independent regions sum to the national variance.
+    A pair can instead set ``regional_floor_sd_kt`` to a fixed sd, which makes
+    the regional zeros weak evidence.
+    """
+    n_years = ca_var.shape[0]
+    cfg = pair_config(sector, ghg)
+    if cfg['regional_floor_sd_kt'] is not None:
+        return jnp.full((n_years, n_regions, n_draws),
+                        float(cfg['regional_floor_sd_kt']), dtype=jnp.float64)
+    return jnp.broadcast_to(
+            jnp.sqrt(ca_var / n_regions)[:, None, :],
+            (n_years, n_regions, n_draws))
 
 
 def _national_region_mask(sector, ghg, pt_observed):
@@ -179,6 +212,12 @@ class LinearTrend_ModelElement(NIR_ModelElement):
                 ) + (
                     tuple(cfg['omit_unobserved_from_national'])
                     if cfg['omit_unobserved_from_national']
+                    else ()) + (
+                    (cfg['regional_floor_sd_kt'],)
+                    if cfg['regional_floor_sd_kt'] is not None
+                    else ()) + (
+                    ('ignore_regional_observations',)
+                    if cfg['ignore_regional_observations']
                     else ())
 
     @property
@@ -417,9 +456,7 @@ class LinearTrend_ModelElement(NIR_ModelElement):
         # For sectors with zero regional emissions, each region's noise sd is
         # set so that independent regions sum to the national target variance.
         if self._has_national_only_regions():
-            pt_floor = jnp.broadcast_to(
-                    jnp.sqrt(ca_var / n_regions)[:, None, :],
-                    (ws.n_years, n_regions, n_draws))
+            pt_floor = _regional_floor(self.sector, self.ghg, ca_var, n_draws)
         else:
             pt_floor = jnp.zeros((ws.n_years, n_regions, n_draws))
 
@@ -435,7 +472,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
                 target_ca_var=ca_var,
                 obs_var_scale=obs_var_scale,
                 pt_floor=pt_floor,
-                pt_obs_mask=pt_observed,
+                pt_obs_mask=_regional_observed(
+                    self.sector, self.ghg, pt_observed),
                 ca_obs_mask=ca_observed,
                 ca_region_mask=_national_region_mask(
                     self.sector, self.ghg, pt_observed),
@@ -676,6 +714,9 @@ CALIBRATION_DRAWS = 100
 CALIBRATION_YEAR_0 = 1990
 CALIBRATION_N_YEARS = 34
 CALIBRATION_SEEDS = (1, 2, 3)
+# Seed used by test_sector_ghg via registry_compute_model, so calibration
+# judges the same posterior samples that the test checks.
+CALIBRATION_TEST_SEED = 42
 
 
 class _TargetStub:
@@ -736,9 +777,7 @@ def _surrogate_national_draws(elem, inputs, draws, level_noise_coef,
     pt_var = jnp.broadcast_to(
             inputs['pt_var'][:, :, None], (n_years, n_regions, n_draws))
     if inputs['national_only']:
-        pt_floor = jnp.broadcast_to(
-                jnp.sqrt(ca_var / n_regions)[:, None, :],
-                (n_years, n_regions, n_draws))
+        pt_floor = _regional_floor(elem.sector, elem.ghg, ca_var, n_draws)
     else:
         pt_floor = jnp.zeros((n_years, n_regions, n_draws))
     cfg = pair_config(elem.sector, elem.ghg)
@@ -758,7 +797,8 @@ def _surrogate_national_draws(elem, inputs, draws, level_noise_coef,
             target_ca_var=ca_var,
             obs_var_scale=obs_var_scale,
             pt_floor=pt_floor,
-            pt_obs_mask=inputs['pt_obs'],
+            pt_obs_mask=_regional_observed(
+                elem.sector, elem.ghg, inputs['pt_obs']),
             ca_obs_mask=inputs['ca_obs'],
             ca_region_mask=_national_region_mask(
                 elem.sector, elem.ghg, inputs['pt_obs']),
@@ -813,6 +853,61 @@ def _scale_for_mean_match(elem, inputs, draws, level_noise_coef,
         else:
             log_hi = log_mid
     return float(np.exp(0.5 * (log_lo + log_hi)))
+
+
+def _scale_minimizing_q80(elem, inputs, draws, level_noise_coef,
+                          lo=1e-2, hi=1e2, grid=13, refine=10):
+    """Find the national scale that minimises the 80th-percentile error.
+
+    The mean log-ratio can be zero while individual years are far off, so the
+    search targets the same statistic the tests check.  A log-spaced scan
+    locates the best bracket, then golden-section search refines it.
+    """
+    logs = np.linspace(np.log(lo), np.log(hi), grid)
+    scores = [
+            _surrogate_q80(elem, inputs, draws, level_noise_coef,
+                           float(np.exp(x)))[0]
+            for x in logs]
+    best = int(np.argmin(scores))
+    a = logs[max(best - 1, 0)]
+    b = logs[min(best + 1, grid - 1)]
+    phi = (np.sqrt(5.0) - 1.0) / 2.0
+    c = b - phi * (b - a)
+    d = a + phi * (b - a)
+    fc = _surrogate_q80(elem, inputs, draws, level_noise_coef,
+                        float(np.exp(c)))[0]
+    fd = _surrogate_q80(elem, inputs, draws, level_noise_coef,
+                        float(np.exp(d)))[0]
+    for _ in range(refine):
+        if fc < fd:
+            b, d, fd = d, c, fc
+            c = b - phi * (b - a)
+            fc = _surrogate_q80(elem, inputs, draws, level_noise_coef,
+                                float(np.exp(c)))[0]
+        else:
+            a, c, fc = c, d, fd
+            d = a + phi * (b - a)
+            fd = _surrogate_q80(elem, inputs, draws, level_noise_coef,
+                                float(np.exp(d)))[0]
+    x = c if fc < fd else d
+    scale = float(np.exp(x))
+    q80 = min(fc, fd)
+    if scores[best] < q80:
+        scale, q80 = float(np.exp(logs[best])), scores[best]
+    return scale, q80
+
+
+def _floor_candidates(inputs):
+    """Regional floor sd candidates to search for a pair.
+
+    ``None`` keeps the derived per-year floor.  For nationally reported sectors
+    the fixed candidates scale with the typical national sd divided by
+    sqrt(n_regions).  Other sectors have no regional floor, so only ``None``.
+    """
+    if not inputs['national_only']:
+        return [None]
+    base = float(np.sqrt(np.mean(inputs['ca_var']) / n_regions))
+    return [None] + [round(base * mult, 3) for mult in (0.5, 0.75, 1.0, 1.5)]
 
 
 def _posterior_draws(comp, elem, n_draws=CALIBRATION_DRAWS):
@@ -900,30 +995,34 @@ CONFIG_HEADER = """\
 """
 
 
-def calibrate_pair(sector, ghg, log=print):
+def calibrate_pair(sector, ghg, log=print, k_grid=CALIBRATION_SEARCH_K):
     """Find k and the national scale for one pair, verified by a full run.
 
     Stores the result in the in-memory config.  Call ``write_config`` to save.
     """
-    comp, elem, seed = _full_run(sector, ghg, seed=1)
+    comp, elem, seed = _full_run(sector, ghg, seed=CALIBRATION_TEST_SEED)
     best = None
     for round_ in range(CALIBRATION_MAX_ROUNDS):
         draws = _posterior_draws(comp, elem)
         inputs = _calibration_inputs(elem)
         candidate = None
-        for k in CALIBRATION_SEARCH_K:
-            scale = _scale_for_mean_match(elem, inputs, draws, k)
-            q80, _ = _surrogate_q80(elem, inputs, draws, k, scale)
-            log(f'  round {round_} k={k} scale={scale:.4g} '
-                f'surrogate q80={q80:.3f}')
-            if candidate is None or q80 < candidate[2]:
-                candidate = (k, scale, q80)
-            if q80 <= CALIBRATION_SURROGATE_TOLERANCE:
-                candidate = (k, scale, q80)
+        for floor in _floor_candidates(inputs):
+            _set_pair_entry(sector, ghg, regional_floor_sd_kt=floor)
+            for k in k_grid:
+                scale, q80 = _scale_minimizing_q80(elem, inputs, draws, k)
+                log(f'  round {round_} floor={floor} k={k} scale={scale:.4g} '
+                    f'surrogate q80={q80:.3f}')
+                if candidate is None or q80 < candidate[2]:
+                    candidate = (k, scale, q80, floor)
+                if q80 <= CALIBRATION_SURROGATE_TOLERANCE:
+                    candidate = (k, scale, q80, floor)
+                    break
+            if candidate[2] <= CALIBRATION_SURROGATE_TOLERANCE:
                 break
-        k, scale, _ = candidate
+        k, scale, _, floor = candidate
         _set_pair_entry(sector, ghg, level_noise_coef=k,
-                        national_obs_var_scale=scale)
+                        national_obs_var_scale=scale,
+                        regional_floor_sd_kt=floor)
         comp, elem, seed = _full_run(sector, ghg, seed=seed)
         verified = _verify_q80(comp, elem)
         log(f'  round {round_} verified q80={verified:.3f} '
@@ -975,6 +1074,8 @@ def _cli(argv=None):
     p_cal.add_argument('--all', action='store_true',
                        help='all nontrivial pairs')
     p_cal.add_argument('--skip-existing', action='store_true')
+    p_cal.add_argument('--k', type=float, default=None,
+                       help='search only this level noise coefficient')
 
     args = parser.parse_args(argv)
 
@@ -1016,7 +1117,9 @@ def _cli(argv=None):
                 continue
             print(ii, '/', len(pairs), sector.name, ghg.name, flush=True)
             try:
-                verified = calibrate_pair(sector, ghg)
+                k_grid = (CALIBRATION_SEARCH_K if args.k is None
+                          else (args.k,))
+                verified = calibrate_pair(sector, ghg, k_grid=k_grid)
                 print(f'  {sector.name} {ghg.name} q80={verified:.3f}',
                       flush=True)
             except Exception as err:

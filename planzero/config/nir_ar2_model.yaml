@@ -60,13 +60,15 @@ pairs:
 - sector: Ammonia_Production
   ghg: CO2
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.78644381625437
-  achieved_tolerance: 0.219
-  seed: 1
-  status: passing
+  national_obs_var_scale: 0.5911085313692601
+  achieved_tolerance: 1.491
+  seed: 42
+  status: failing
   omit_unobserved_from_national:
   - NT
   - NU
+  regional_floor_sd_kt: null
+  ignore_regional_observations: false
 - sector: Biological_Treatment_of_Solid_Waste
   ghg: CH4
   level_noise_coef: 0.3
@@ -392,10 +394,13 @@ pairs:
 - sector: Nitric_Acid_Production
   ghg: N2O
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.743636280897406
-  achieved_tolerance: 0.142
-  seed: 1
-  status: passing
+  national_obs_var_scale: 0.5343369032452648
+  achieved_tolerance: 0.32
+  seed: 42
+  status: error
+  regional_floor_sd_kt: null
+  ignore_regional_observations: true
+  error: TooManyDivergences(1, 0)
 - sector: Non_Energy_Products_from_Fuels_and_Solvent_Use
   ghg: CO2
   level_noise_coef: 0.3
@@ -430,33 +435,39 @@ pairs:
 - sector: Petrochemical_and_Carbon_Black_Production
   ghg: CH4
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.8677812303466657
-  achieved_tolerance: 0.161
-  seed: 1
+  national_obs_var_scale: 0.6488873185398447
+  achieved_tolerance: 0.45
+  seed: 42
   status: passing
   omit_unobserved_from_national:
   - NT
   - NU
+  regional_floor_sd_kt: null
+  ignore_regional_observations: true
 - sector: Petrochemical_and_Carbon_Black_Production
   ghg: CO2
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.4472812922835288
-  achieved_tolerance: 0.728
-  seed: 1
+  national_obs_var_scale: 0.6
+  achieved_tolerance: 3.868
+  seed: 43
   status: failing
   omit_unobserved_from_national:
   - NT
   - NU
+  regional_floor_sd_kt: null
+  ignore_regional_observations: true
 - sector: Petrochemical_and_Carbon_Black_Production
   ghg: N2O
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.7513820919158667
-  achieved_tolerance: 0.03
-  seed: 1
+  national_obs_var_scale: 0.22768256523328442
+  achieved_tolerance: 0.135
+  seed: 42
   status: passing
   omit_unobserved_from_national:
   - NT
   - NU
+  regional_floor_sd_kt: null
+  ignore_regional_observations: true
 - sector: Production_and_Consumption_of_Halocarbons
   ghg: HFCs
   level_noise_coef: 0.3
