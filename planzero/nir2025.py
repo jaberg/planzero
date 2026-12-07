@@ -405,6 +405,14 @@ def national_relative_uncertainty_by_year(
     return np.clip(unc, 0.01, 2.50)
 
 
+# Absolute lower bound on the national standard deviation, in ktCO2e, for
+# sector-gas pairs whose net emissions can pass near zero, where a purely
+# relative uncertainty would be implausibly small.
+ABSOLUTE_UNCERTAINTY_FLOOR_KT = {
+        (IPCC_Sector.Harvested_Wood_Products, GHG.CO2): 500.0,
+        }
+
+
 def ktCO2e_numpyro_dist_pt_ca_years(
         sector:IPCC_Sector,
         ghg:GHG,
@@ -472,6 +480,16 @@ def ktCO2e_numpyro_dist_pt_ca_years(
                     ktco2e_ca,
                     ktco2e_pt,
                     unc)
+
+    abs_floor_kt = ABSOLUTE_UNCERTAINTY_FLOOR_KT.get((sector, ghg))
+    if abs_floor_kt is not None:
+        # Relative uncertainty shrinks with a net total near zero, so keep the
+        # standard deviation at least abs_floor_kt.
+        # The standard deviation is about relerr * |mu| / 3, so relerr is
+        # raised to 3 * floor / |mu|.
+        relerr_ca = np.maximum(
+            np.asarray(relerr_ca, dtype=np.float64),
+            3.0 * abs_floor_kt / np.maximum(np.abs(np.asarray(mu_ca, dtype=np.float64)), 1e-9))
 
     ca_dist = SymmetricBlendedLogNormal.rolloff_relerr(
         mu=mu_ca,

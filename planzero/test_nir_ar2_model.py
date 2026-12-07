@@ -132,15 +132,14 @@ def test_municipal_landfill_CH4():
 
 
 def test_HWP_CO2():
-    # This is a sector whose national emissions are significant
-    # but whose regional emissions are all estimated to be 0,
-    # so the reported regional emissions are highly unlikely given
-    # the [low] uncertainty in the national total.
+    # Harvested wood products is a net sink whose provincial estimates sum to
+    # about twice the national total, so the provincial and national data
+    # conflict.  The national standard deviation has an absolute floor, since
+    # the net total can approach zero.  The provincial variances are raised
+    # substantially, so the national total leads the fit.
     test_sector_ghg(
         sector=IPCC_Sector.Harvested_Wood_Products,
-        ghg=GHG.CO2,
-        min_fraction_within_tolerance=0,
-        )
+        ghg=GHG.CO2)
 
 def test_carbonblack_CO2():
     # This is a sector whose national emissions are significant
