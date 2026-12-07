@@ -8,7 +8,6 @@ from numpyro.distributions.truncated import LeftTruncatedDistribution
 from .enums import GHG, PT, IPCC_Sector
 from .nir2025 import (
     idx_of_ghg,
-    idx_of_pt,
     idx_of_sector,
     idx_of_year,
     ktCO2e_dense_w_nan,

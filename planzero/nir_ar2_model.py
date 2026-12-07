@@ -11,8 +11,6 @@ import yaml
 
 from .enums import GHG, PT, IPCC_Sector
 from .kalman import damped_trend_kalman
-from .scenario_model import compute_model
-from .scenario_model.computation import TooManyDivergences
 from .nir2025 import (
     emissions_can_be_negative,
     idx_of_ghg,
@@ -34,10 +32,12 @@ from .scenario_model import (
     Phase,
     Workspace,
     access_annual,
+    compute_model,
     define,
     define_annual,
     varkey_property,
 )
+from .scenario_model.computation import TooManyDivergences
 from .symmetric_blended_lognormal import SymmetricBlendedLogNormal
 
 n_regions = 13

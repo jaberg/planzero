@@ -60,10 +60,13 @@ pairs:
 - sector: Ammonia_Production
   ghg: CO2
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.8103612779539079
-  achieved_tolerance: 0.112
+  national_obs_var_scale: 0.78644381625437
+  achieved_tolerance: 0.219
   seed: 1
   status: passing
+  omit_unobserved_from_national:
+  - NT
+  - NU
 - sector: Biological_Treatment_of_Solid_Waste
   ghg: CH4
   level_noise_coef: 0.3
@@ -427,24 +430,33 @@ pairs:
 - sector: Petrochemical_and_Carbon_Black_Production
   ghg: CH4
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.8930863094370747
-  achieved_tolerance: 0.115
+  national_obs_var_scale: 0.8677812303466657
+  achieved_tolerance: 0.161
   seed: 1
   status: passing
+  omit_unobserved_from_national:
+  - NT
+  - NU
 - sector: Petrochemical_and_Carbon_Black_Production
   ghg: CO2
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.6471823469157978
-  achieved_tolerance: 0.165
+  national_obs_var_scale: 0.4472812922835288
+  achieved_tolerance: 0.728
   seed: 1
-  status: passing
+  status: failing
+  omit_unobserved_from_national:
+  - NT
+  - NU
 - sector: Petrochemical_and_Carbon_Black_Production
   ghg: N2O
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.8241623934622154
-  achieved_tolerance: 0.013
+  national_obs_var_scale: 0.7513820919158667
+  achieved_tolerance: 0.03
   seed: 1
   status: passing
+  omit_unobserved_from_national:
+  - NT
+  - NU
 - sector: Production_and_Consumption_of_Halocarbons
   ghg: HFCs
   level_noise_coef: 0.3

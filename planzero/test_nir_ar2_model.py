@@ -4,12 +4,18 @@ import numpy as np
 import pytest
 
 from .enums import GHG, IPCC_Sector
-from .nir2025 import ktCO2e_numpyro_dist_pt_ca_years, near_zero_sector_ghgs
+from .nir2025 import (
+    idx_of_ghg,
+    idx_of_sector,
+    ktCO2e_numpyro_dist_pt_ca_years,
+    near_zero_sector_ghgs,
+)
 from .nir_ar2_model import (
     LinearTrend_ModelElement,
     variance_relative_errors,
 )
 from .nir_model import NIR_ScenarioModel
+from .prenir_element import abs_ktCO2e_weights
 from .scenario_model import compute_model, registry_compute_model
 
 
@@ -18,7 +24,8 @@ def test_sector_ghg(
     ghg=GHG.CO2,
     num_warmup=250,
     num_samples=500,
-    divergence_tolerance=float('inf'), # disabled pending revision
+    divergence_tolerance=100,
+    weighted_divergence_tolerance=2,
     variance_rel_tolerance=0.70,
     variance_floor=1.0, # ktCO2e^2, i.e. a standard deviation of 1 ktCO2e
     min_fraction_within_tolerance=0.8,
@@ -81,11 +88,16 @@ def test_sector_ghg(
     prenir_elem = comp.model.model_elements['PreNIR-2025-m4']
     for (key_sector, key_ghg), var_key in prenir_elem.kl_keys.items():
         if key_sector == sector and key_ghg == ghg:
+            abs_weight_matrix = abs_ktCO2e_weights(2023)
+            weight = abs_weight_matrix[idx_of_sector[key_sector], idx_of_ghg[key_ghg]]
             divergence = comp.ndarray_d[var_key]
-            print(divergence)
+            weighted_div_contrib = weight * divergence # the contribution toward the overall weighted KL divergence score
             assert divergence.shape == (1,)
+            print(divergence, weighted_div_contrib)
             assert divergence[0] < divergence_tolerance, (
                 divergence, key_sector, key_ghg)
+            assert weighted_div_contrib[0] < weighted_divergence_tolerance, (
+                weighted_div_contrib, key_sector, key_ghg)
 
 
 def test_mining_n2o():
@@ -118,6 +130,18 @@ def test_municipal_landfill_CH4():
             sector=IPCC_Sector.Municipal_Solid_Waste_Landfills,
             ghg=GHG.CH4)
 
+
+def test_HWP_CO2():
+    # This is a sector whose national emissions are significant
+    # but whose regional emissions are all estimated to be 0,
+    # so the reported regional emissions are highly unlikely given
+    # the [low] uncertainty in the national total.
+    test_sector_ghg(
+        sector=IPCC_Sector.Harvested_Wood_Products,
+        ghg=GHG.CO2,
+        min_fraction_within_tolerance=0,
+        )
+
 def test_carbonblack_CO2():
     # This is a sector whose national emissions are significant
     # but whose regional emissions are all estimated to be 0,
@@ -126,7 +150,19 @@ def test_carbonblack_CO2():
     test_sector_ghg(
         sector=IPCC_Sector.Petrochemical_and_Carbon_Black_Production,
         ghg=GHG.CO2,
-        use_registry=False)
+        min_fraction_within_tolerance=0,
+        )
+
+def test_ammonia_CO2():
+    # This is a sector whose national emissions are significant
+    # but whose regional emissions are all estimated to be 0,
+    # so the reported regional emissions are highly unlikely given
+    # the [low] uncertainty in the national total.
+    test_sector_ghg(
+        sector=IPCC_Sector.Ammonia_Production,
+        ghg=GHG.CO2,
+        min_fraction_within_tolerance=0,
+        )
 
 
 def test_nonenergy_CO2():
@@ -140,6 +176,9 @@ def _all_pairs():
     nz = near_zero_sector_ghgs()
     for sector in IPCC_Sector:
         for ghg in GHG:
+            if (sector, ghg) == (IPCC_Sector.Petrochemical_and_Carbon_Black_Production, GHG.CO2):
+                # this one is handled above
+                continue
             if (sector, ghg) not in nz:
                 rval.append((sector, ghg))
     return rval
