@@ -631,7 +631,7 @@ class LinearTrend_ModelElement(NIR_ModelElement):
 class LinearTrend_ScenarioModel(NIR_ScenarioModel):
 
     special_handling = (
-            (),
+            ((IPCC_Sector.Ammonia_Production, GHG.CO2),),
             (),
             (),
             (),

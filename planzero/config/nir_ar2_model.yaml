@@ -59,8 +59,8 @@ pairs:
   status: passing
 - sector: Ammonia_Production
   ghg: CO2
-  level_noise_coef: 0.3
-  national_obs_var_scale: 0.5911085313692601
+  level_noise_coef: 0.1
+  national_obs_var_scale: 0.3
   achieved_tolerance: 1.491
   seed: 42
   status: failing
@@ -68,7 +68,7 @@ pairs:
   - NT
   - NU
   regional_floor_sd_kt: null
-  ignore_regional_observations: false
+  ignore_regional_observations: true
 - sector: Biological_Treatment_of_Solid_Waste
   ghg: CH4
   level_noise_coef: 0.3
