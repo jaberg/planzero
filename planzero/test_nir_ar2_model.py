@@ -125,14 +125,14 @@ def test_carbonblack_CO2():
     # the [low] uncertainty in the national total.
     test_sector_ghg(
         sector=IPCC_Sector.Petrochemical_and_Carbon_Black_Production,
-        ghg=GHG.CO2)
+        ghg=GHG.CO2,
+        use_registry=False)
 
 
 def test_nonenergy_CO2():
     test_sector_ghg(
         IPCC_Sector.Non_Energy_Products_from_Fuels_and_Solvent_Use,
-        ghg=GHG.CO2,
-        use_registry=False)
+        ghg=GHG.CO2)
 
 
 def _all_pairs():

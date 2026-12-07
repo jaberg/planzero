@@ -20,7 +20,9 @@ def _filter_one(A, Q, H, c, y, R, x0, P0, obs_mask):
     """Filter and smooth one parameter draw.
 
     ``Q`` has shape ``(n_years, n_states, n_states)`` and is the process
-    covariance added when predicting each year.  ``y`` and ``R`` have shape
+    covariance added when predicting each year.  ``H`` and ``c`` have shapes
+    ``(n_years, n_obs, n_states)`` and ``(n_years, n_obs)``, so the measurement
+    map may differ by year.  ``y`` and ``R`` have shape
     ``(n_years, n_obs)``.  ``R`` is the diagonal measurement covariance, one
     variance per observation and year.  ``obs_mask`` has shape
     ``(n_years, n_obs)`` and is ``True`` where an observation was actually
@@ -35,13 +37,13 @@ def _filter_one(A, Q, H, c, y, R, x0, P0, obs_mask):
 
     def step(carry, inputs):
         x, P, loglik = carry
-        y_t, r_t, mask_t, Q_t = inputs
+        y_t, r_t, mask_t, Q_t, H_row, c_row = inputs
 
         x_pred = A @ x
         P_pred = A @ P @ A.T + Q_t
 
-        H_t = jnp.where(mask_t[:, None], H, 0.0)
-        c_t = jnp.where(mask_t, c, 0.0)
+        H_t = jnp.where(mask_t[:, None], H_row, 0.0)
+        c_t = jnp.where(mask_t, c_row, 0.0)
         y_t = jnp.where(mask_t, y_t, 0.0)
         R_t = jnp.where(mask_t, r_t, 1.0)
 
@@ -66,7 +68,7 @@ def _filter_one(A, Q, H, c, y, R, x0, P0, obs_mask):
                 x_next, P_next, loglik_t)
 
     (_, _, loglik), (x_f, P_f, loglik_by_year) = jax.lax.scan(
-            step, (x0, P0, jnp.array(0.0)), (y, R, obs_mask, Q))
+            step, (x0, P0, jnp.array(0.0)), (y, R, obs_mask, Q, H, c))
 
     # Rauch-Tung-Striebel backward smoother.  The number of years is small
     # (34 in the NIR application), so an unrolled Python loop is fine and
@@ -106,6 +108,7 @@ def damped_trend_kalman(
         x0_var_g: float = 0.05 ** 2,
         pt_obs_mask=None,
         ca_obs_mask=None,
+        ca_region_mask=None,
         ):
     """Run the joint damped-trend Kalman filter for a batch of parameter draws.
 
@@ -133,6 +136,10 @@ def damped_trend_kalman(
     ``(n_regions + 1,)`` and multiplies the target variance of each series,
     with the national series last.  It defaults to all ones.
 
+    ``ca_region_mask`` has shape ``(n_years, n_regions)`` and is ``False``
+    where a region is left out of the national observation in that year.  The
+    region's latent level then does not contribute to the national total.
+
     ``pt_floor`` has shape ``(n_years, n_regions, n_draws)`` and adds a fixed
     extra variance ``pt_floor ** 2`` to each regional observation.  The
     national observation has no floor term.
@@ -159,6 +166,12 @@ def damped_trend_kalman(
     else:
         ca_obs_mask = jnp.asarray(ca_obs_mask, dtype=bool)
         assert ca_obs_mask.shape == (n_years,), ca_obs_mask.shape
+    if ca_region_mask is None:
+        ca_region_mask = jnp.ones((n_years, n_regions), dtype=bool)
+    else:
+        ca_region_mask = jnp.asarray(ca_region_mask, dtype=bool)
+        assert ca_region_mask.shape == (n_years, n_regions), ca_region_mask.shape
+    ca_region_weight = ca_region_mask.astype(jnp.float64)
     obs_mask = jnp.concatenate(
             [pt_obs_mask, ca_obs_mask[:, None]], axis=1)
 
@@ -189,8 +202,8 @@ def damped_trend_kalman(
             ca_var_i,
             ):
         A = jnp.zeros((n_states, n_states))
-        H = jnp.zeros((n_obs, n_states))
-        c = jnp.zeros((n_obs,))
+        H = jnp.zeros((n_years, n_obs, n_states))
+        c = jnp.zeros((n_years, n_obs))
 
         for ii in range(n_regions):
             z_ii = 2 * ii
@@ -198,10 +211,12 @@ def damped_trend_kalman(
             A = A.at[z_ii, z_ii].set(1.0)
             A = A.at[z_ii, g_ii].set(1.0)
             A = A.at[g_ii, g_ii].set(phi_i[ii])
-            H = H.at[ii, z_ii].set(pt_scale_i[ii])
-            H = H.at[n_regions, z_ii].set(pt_scale_i[ii])
-            c = c.at[ii].set(pt_loc_i[ii])
-        c = c.at[n_regions].set(pt_loc_i.sum())
+            H = H.at[:, ii, z_ii].set(pt_scale_i[ii])
+            H = H.at[:, n_regions, z_ii].set(
+                    pt_scale_i[ii] * ca_region_weight[:, ii])
+            c = c.at[:, ii].set(pt_loc_i[ii])
+        c = c.at[:, n_regions].set(
+                (ca_region_weight * pt_loc_i[None, :]).sum(axis=1))
 
         level_var = (level_noise_coef ** 2) * pt_var_i / pt_scale_i[None, :] ** 2
         Q_diag = jnp.zeros((n_years, n_states))

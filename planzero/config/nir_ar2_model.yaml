@@ -396,8 +396,11 @@ pairs:
 - sector: Non_Energy_Products_from_Fuels_and_Solvent_Use
   ghg: CO2
   level_noise_coef: 0.3
-  national_obs_var_scale: 0.8320792166751131
-  achieved_tolerance: 0.143
+  omit_unobserved_from_national:
+  - NT
+  - NU
+  national_obs_var_scale: 0.8149128127648886
+  achieved_tolerance: 0.154
   seed: 1
   status: passing
 - sector: Other_Product_Manufacture_and_Use

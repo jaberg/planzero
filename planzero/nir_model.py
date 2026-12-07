@@ -328,6 +328,13 @@ class Sector_Sum_Over_GHG(ModelElement):
     def model_element_postprocess(self, ws:Workspace):
         if ws.phase == Phase.Posterior:
             for ii, (pt, key) in enumerate(self.ktCO2e_pt.items()):
+                for ikey in self.ktCO2e_pt_contributors[pt]:
+                    bad = ~np.isfinite(np.asarray(ws.val.annual[ikey]))
+                    if bad.any():
+                        raise AssertionError(
+                                f'non-finite contributor {ikey} for {pt} '
+                                f'(sum key {key}): bad index {np.argwhere(bad)[:20].tolist()}, '
+                                f'values {np.asarray(ws.val.annual[ikey])[bad][:10].tolist()}')
                 ws.val.annual[key] = _custom_sum(
                         ws.val.annual[ikey] for ikey in self.ktCO2e_pt_contributors[pt])
 

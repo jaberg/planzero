@@ -68,7 +68,22 @@ def pair_config(sector, ghg):
                 'national_obs_var_scale', defaults['national_obs_var_scale']),
             'regional_obs_var_scale': entry.get(
                 'regional_obs_var_scale', [1.0] * n_regions),
+            'omit_unobserved_from_national': list(entry.get(
+                'omit_unobserved_from_national', [])),
             }
+
+
+def _national_region_mask(sector, ghg, pt_observed):
+    """Regions that enter the national observation in each year.
+
+    A region listed under ``omit_unobserved_from_national`` is left out of the
+    national total in years where it has no data.  Everything else is included.
+    """
+    omit = pair_config(sector, ghg)['omit_unobserved_from_national']
+    real_pts = [pt for pt in PT if pt != PT.XX]
+    omitted = jnp.asarray([pt.name in omit for pt in real_pts], dtype=bool)
+    observed = jnp.asarray(pt_observed, dtype=bool)
+    return observed | ~omitted[None, :]
 
 
 def _obs_var_scale(sector, ghg):
@@ -161,7 +176,10 @@ class LinearTrend_ModelElement(NIR_ModelElement):
                 cfg['level_noise_coef'],
                 cfg['national_obs_var_scale'],
                 tuple(cfg['regional_obs_var_scale']),
-                )
+                ) + (
+                    tuple(cfg['omit_unobserved_from_national'])
+                    if cfg['omit_unobserved_from_national']
+                    else ())
 
     @property
     def provides_own_likelihood(self) -> bool:
@@ -419,6 +437,8 @@ class LinearTrend_ModelElement(NIR_ModelElement):
                 pt_floor=pt_floor,
                 pt_obs_mask=pt_observed,
                 ca_obs_mask=ca_observed,
+                ca_region_mask=_national_region_mask(
+                    self.sector, self.ghg, pt_observed),
                 )
 
         if ws.phase == Phase.Prior:
@@ -740,6 +760,8 @@ def _surrogate_national_draws(elem, inputs, draws, level_noise_coef,
             pt_floor=pt_floor,
             pt_obs_mask=inputs['pt_obs'],
             ca_obs_mask=inputs['ca_obs'],
+            ca_region_mask=_national_region_mask(
+                elem.sector, elem.ghg, inputs['pt_obs']),
             )
     z_mean = np.asarray(z_mean)                       # (draw, year, region)
     pt_scale_t = np.asarray(pt_scale).T               # (draw, region)
