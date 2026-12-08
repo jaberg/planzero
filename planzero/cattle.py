@@ -570,8 +570,7 @@ class Bovaer_Production_Emission_Factors(Barrier):
                 carry['bovaer_production_emission_factor'])
 
 
-if 0:
-  class Cattle_Enteric_Emission_Rates_NIR2025_Bovaer(Barrier):
+class Cattle_Enteric_Emission_Rates_NIR2025_Bovaer(Barrier):
     """Assume cattle produce methane (less-so if they are fed Bovaer).
 
     Defines one emission factor time series per livestock type.
