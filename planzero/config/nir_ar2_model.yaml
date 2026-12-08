@@ -106,11 +106,25 @@ pairs:
   status: passing
 - sector: Cropland
   ghg: CO2
-  level_noise_coef: 0.3
-  national_obs_var_scale: 0.7302780162013351
+  level_noise_coef: 3.0
+  national_obs_var_scale: 1.0
   achieved_tolerance: 0.188
   seed: 1
   status: passing
+  regional_obs_var_scale:
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
 - sector: Cropland
   ghg: N2O
   level_noise_coef: 0.3

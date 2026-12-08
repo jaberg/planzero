@@ -131,6 +131,12 @@ def test_municipal_landfill_CH4():
             ghg=GHG.CH4)
 
 
+def test_cropland_CO2():
+    test_sector_ghg(
+        sector=IPCC_Sector.Cropland,
+        ghg=GHG.CO2)
+
+
 def test_HWP_CO2():
     # Harvested wood products is a net sink whose provincial estimates sum to
     # about twice the national total, so the provincial and national data
