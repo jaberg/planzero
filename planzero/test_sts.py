@@ -166,3 +166,25 @@ def test_setdefault_zero():
     assert b.values[1:] == array.array('d', [0, 0, 1, 2])
 
 # TODO: test bin_integrals, integral, delay, interleave, mul_interp_interp, add_interp_interp
+
+def test_pint_quantity_ops_defer_to_sts():
+    # Regression: pint 0.26 broke Quantity * STS; Quantity should defer to STS
+    # so STS handles units and interpolation semantics.
+    a = u.Quantity('3 kg')
+    b = annual_report(times=[10 * u.years, 20 * u.years], values=[1 * u.m, 2 * u.m])
+
+    mul = a * b
+    assert isinstance(mul, STS)
+    assert mul.v_unit == u.kg * u.m
+    assert mul.values[1:] == array.array('d', [3.0, 6.0])
+
+    # Quantity +/- / STS should defer to STS (not be swallowed/wrapped by pint).
+    # STS does not currently implement these reflected operations, so we assert
+    # we reach STS's own error rather than a pint-wrapped Quantity result.
+    for fn in [
+        lambda: a + annual_report(times=[10 * u.years], values=[2 * u.kg]),
+        lambda: a - annual_report(times=[10 * u.years], values=[2 * u.kg]),
+        lambda: a / annual_report(times=[10 * u.years], values=[2 * u.s]),
+    ]:
+        with pytest.raises(NotImplementedError):
+            fn()
