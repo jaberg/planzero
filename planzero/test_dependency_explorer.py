@@ -21,8 +21,6 @@ def scaling_model():
     return Scaling_ScenarioModel(
             data_cutoff=datetime.date(year=2024, month=12, day=31),
             sectors=[],
-            num_warmup=1,
-            num_samples=1,
             just_efman_testing=True,
             )
 

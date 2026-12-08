@@ -24,7 +24,7 @@ def test_sector_ghg(
     ghg=GHG.CO2,
     num_warmup=250,
     num_samples=500,
-    divergence_tolerance=100,
+    divergence_tolerance=7,
     weighted_divergence_tolerance=2,
     variance_rel_tolerance=0.70,
     variance_floor=1.0, # ktCO2e^2, i.e. a standard deviation of 1 ktCO2e
