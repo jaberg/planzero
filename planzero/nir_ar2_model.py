@@ -640,6 +640,42 @@ class LinearTrend_ScenarioModel(NIR_ScenarioModel):
             (),
             )
 
+    @classmethod
+    def add_linear_trend_for_sector_ghg(cls, model, sector, ghg):
+        mcmc_group = f'{sector.value}_{ghg.value}'
+        snorm_elem = LinearTrend_ModelElement(
+                    sector=sector,
+                    ghg=ghg)
+        model.add_element(snorm_elem, mcmc_group=mcmc_group)
+        model.mv.forgettable_dist_keys.update(
+                snorm_elem.ktCO2e_pt_keys.values())
+        model.mv.forgettable_dist_keys.add(
+                snorm_elem.ktCO2e_ca_key)
+        model.mv.forgettable_dist_keys.add(
+                snorm_elem.ktCO2e_ca_key_w_noise)
+
+        if (sector, ghg) in cls.special_handling[0]:
+            model._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                    num_warmup=500,
+                    num_samples=model.MCMC_args.num_samples,
+                    NUTS_args=NUTS_Arguments())
+        elif (sector, ghg) in cls.special_handling[1]:
+            model._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                    num_warmup=1000,
+                    num_samples=model.MCMC_args.num_samples,
+                    NUTS_args=NUTS_Arguments())
+        elif (sector, ghg) in cls.special_handling[2]:
+            model._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                    num_warmup=500,
+                    num_samples=model.MCMC_args.num_samples,
+                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
+        elif (sector, ghg) in cls.special_handling[3]:
+            model._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                    num_warmup=1000,
+                    num_samples=model.MCMC_args.num_samples,
+                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
+        return snorm_elem, mcmc_group
+
     def __init__(self,
                  data_cutoff:datetime.date,
                  last_forecast_year=2050,
@@ -664,38 +700,7 @@ class LinearTrend_ScenarioModel(NIR_ScenarioModel):
                     if isinstance(sectors, list) and sector not in sectors:
                         pass
                     else:
-                        mcmc_group = f'{sector.value}_{ghg.value}'
-                        snorm_elem = LinearTrend_ModelElement(
-                                    sector=sector,
-                                    ghg=ghg)
-                        self.add_element(snorm_elem, mcmc_group=mcmc_group)
-                        self.mv.forgettable_dist_keys.update(
-                                snorm_elem.ktCO2e_pt_keys.values())
-                        self.mv.forgettable_dist_keys.add(
-                                snorm_elem.ktCO2e_ca_key)
-                        self.mv.forgettable_dist_keys.add(
-                                snorm_elem.ktCO2e_ca_key_w_noise)
-
-                        if (sector, ghg) in self.special_handling[0]:
-                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
-                                    num_warmup=500,
-                                    num_samples=self.MCMC_args.num_samples,
-                                    NUTS_args=NUTS_Arguments())
-                        elif (sector, ghg) in self.special_handling[1]:
-                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
-                                    num_warmup=1000,
-                                    num_samples=self.MCMC_args.num_samples,
-                                    NUTS_args=NUTS_Arguments())
-                        elif (sector, ghg) in self.special_handling[2]:
-                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
-                                    num_warmup=500,
-                                    num_samples=self.MCMC_args.num_samples,
-                                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
-                        elif (sector, ghg) in self.special_handling[3]:
-                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
-                                    num_warmup=1000,
-                                    num_samples=self.MCMC_args.num_samples,
-                                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
+                        self.add_linear_trend_for_sector_ghg(self, sector, ghg)
 
         self.add_emissions_sums()
         self.add_element_prenir_2025_m04()

@@ -11,41 +11,49 @@ from .nir2025 import (
     near_zero_sector_ghgs,
 )
 from .nir_ar2_model import (
-    LinearTrend_ModelElement,
+    LinearTrend_ScenarioModel,
     variance_relative_errors,
 )
 from .nir_model import NIR_ScenarioModel
 from .prenir_element import abs_ktCO2e_weights
 from .scenario_model import compute_model, registry_compute_model
 
+_variance_rel_tol_overrides = {
+        (IPCC_Sector.Ammonia_Production, GHG.CO2): 2.5,
+        (IPCC_Sector.Petrochemical_and_Carbon_Black_Production, GHG.CO2): 6.5,
+        }
+
+_min_fraction_within_tolerance_overrides = {
+        (IPCC_Sector.Ammonia_Production, GHG.CO2): 0.75,
+        (IPCC_Sector.Petrochemical_and_Carbon_Black_Production, GHG.CO2): 0.75,
+        }
+
 
 def test_sector_ghg(
     sector=IPCC_Sector.SCS__Public_Electricity_and_Heat,
     ghg=GHG.CO2,
-    num_warmup=250,
-    num_samples=500,
     divergence_tolerance=7,
     weighted_divergence_tolerance=2,
-    variance_rel_tolerance=0.70,
     variance_floor=1.0, # ktCO2e^2, i.e. a standard deviation of 1 ktCO2e
-    min_fraction_within_tolerance=0.8,
     use_registry=True,
     ):
+
+    variance_rel_tolerance = _variance_rel_tol_overrides.get(
+            (sector, ghg), 0.70)
+    min_fraction_within_tolerance = _min_fraction_within_tolerance_overrides.get(
+            (sector, ghg), 0.8)
 
     model = NIR_ScenarioModel(
             data_cutoff=datetime.date(2024, 12, 31),
             last_forecast_year=2030,
-            num_warmup=num_warmup,
-            num_samples=num_samples,
+            num_warmup=250,
+            num_samples=500,
             expect_all_sectors=False)
 
-    snorm_elem = LinearTrend_ModelElement(
-                sector=sector,
-                ghg=ghg)
-    model.add_element(
-            snorm_elem,
-            mcmc_group = f'{sector.value}_{ghg.value}')
-
+    snorm_elem, mcmc_group = LinearTrend_ScenarioModel.add_linear_trend_for_sector_ghg(
+            model, sector, ghg)
+    if mcmc_group in model._MCMC_args_by_group:
+        model.MCMC_args = model._MCMC_args_by_group[mcmc_group]
     model.add_emissions_sums()
     model.add_element_prenir_2025_m04()
 
@@ -83,7 +91,10 @@ def test_sector_ghg(
             variance_failures.append(
                 (name, fraction_within, np.round(rel_err, 3)))
     assert not variance_failures, (
-            sector, ghg, variance_failures,)
+            sector, ghg,
+            variance_rel_tolerance,
+            min_fraction_within_tolerance,
+            variance_failures,)
 
     prenir_elem = comp.model.model_elements['PreNIR-2025-m4']
     for (key_sector, key_ghg), var_key in prenir_elem.kl_keys.items():
@@ -159,8 +170,6 @@ def test_carbonblack_CO2():
     test_sector_ghg(
         sector=IPCC_Sector.Petrochemical_and_Carbon_Black_Production,
         ghg=GHG.CO2,
-        variance_rel_tolerance=6.5,
-        min_fraction_within_tolerance=0.75,
         )
 
 def test_ammonia_CO2():
@@ -171,8 +180,7 @@ def test_ammonia_CO2():
     # variance tolerance is relaxed to match the best values found so far.
     test_sector_ghg(
         sector=IPCC_Sector.Ammonia_Production,
-        ghg=GHG.CO2,
-        variance_rel_tolerance=2.5)
+        ghg=GHG.CO2)
 
 
 def test_nonenergy_CO2():
