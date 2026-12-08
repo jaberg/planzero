@@ -74,6 +74,7 @@ class Scaling_ScenarioModel(NIR_ScenarioModel):
             data_cutoff:datetime.date,
             last_forecast_year=2050,
             sectors:type[IPCC_Sector]|list[IPCC_Sector]=IPCC_Sector,
+            num_samples=500,
             just_efman_testing:bool=False,
             ):
         """
@@ -82,8 +83,8 @@ class Scaling_ScenarioModel(NIR_ScenarioModel):
         super().__init__(
                 data_cutoff=data_cutoff,
                 last_forecast_year=last_forecast_year,
-                num_warmup=250,
-                num_samples=500,
+                num_warmup=250, # not a class param b/c this avoids divergences
+                num_samples=num_samples,
                 expect_all_sectors=(sectors==IPCC_Sector),
                 )
         # num samples can be larger if scenario_model/computation.py
