@@ -24,7 +24,6 @@ from .sc_3210013001 import (
     Livestock_nonsums,
     number_of_cattle_by_class_and_farm_type_combined_surveys,
 )
-from .symmetric_blended_lognormal import kl_divergence_uniform_normal_mixture
 from .ureg import u
 
 feature_mask_by_farmtype = {

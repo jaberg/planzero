@@ -167,6 +167,12 @@ build_and_test:
 	# the environment and docker command should configure the project root
 	# as /mnt
 	# and set the environment variables to use subfolders as cache directories
+	python -m planzero registry_computation --model=NIR2025
 	python -m planzero registry_computation --model=Static_Normals_2024_12_31
-	python -m planzero registry_computation --model=ScalingSiteInference
+	python -m planzero registry_computation --model=Scaling
+	python -m planzero registry_computation --model=LinearTrend_2024_12_31
+	python -m planzero site_model_summary_stats --model=NIR2025
+	python -m planzero site_model_summary_stats --model=Static_Normals_2024_12_31
+	python -m planzero site_model_summary_stats --model=Scaling
+	python -m planzero site_model_summary_stats --model=LinearTrend_2024_12_31
 	pytest -W error --maxfail=10 -m "not slow" .

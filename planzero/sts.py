@@ -236,7 +236,7 @@ class STS(BaseModel):
             if other.magnitude == 0:
                 # TODO: check units, call add_scalar
                 return self * 1
-            raise NotImplementedError()
+            raise NotImplementedError(other)
         elif isinstance(other, (float, int)):
             if self.v_unit != u.dimensionless:
                 raise TypeError(other)

@@ -107,3 +107,30 @@ def test_sum_dim3():
     bar_sum_2 = bar.sum(2)
     assert bar_sum_2.dims == empty(A, A).dims
     assert bar_sum_2.buf == [3, 12, 21, 30]
+
+def test_pint_quantity_mul_objecttensor_returns_objecttensor():
+    # Regression: pint 0.26 changed magnitude conversion so Quantity * ObjectTensor
+    # produced a Quantity-wrapped ObjectTensor instead of deferring to ObjectTensor.
+    foo = empty(A)
+    foo[:] = 2 * u.m
+    out = (3 * u.kg) * foo
+    assert isinstance(out, ObjectTensor)
+    assert all(v == 6 * u.kg * u.m for v in out.buf)
+
+
+def test_pint_quantity_ops_defer_to_objecttensor():
+    # These operations are supported by ObjectTensor's elementwise operator logic.
+    foo = empty(A)
+    foo[:] = 2 * u.m
+    for op_name, fn in [
+        ("mul", lambda a, b: a * b),
+    ]:
+        out = fn(3 * u.kg, foo)
+        assert isinstance(out, ObjectTensor), op_name
+    # Quantity +/-/ / ObjectTensor should defer to ObjectTensor (not be swallowed
+    # by pint). ObjectTensor currently doesn't implement these reflected ops, so
+    # Python reaches the object's own operator path rather than pint wrapping it.
+    import pytest
+    for fn in [lambda a, b: a + b, lambda a, b: a - b, lambda a, b: a / b]:
+        with pytest.raises((NotImplementedError, TypeError)):
+            fn(3 * u.kg, foo)

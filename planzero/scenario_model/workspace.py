@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpyro
 from numpyro.distributions.distribution import Distribution
@@ -547,6 +548,25 @@ class ValThisAnnual:
         self.ws = ws
         self.attr = attr
 
+    def __contains__(self, item:str|ElementAnnualKey) -> bool:
+        if isinstance(item, str):
+            var_key = self.ws._annual_key(item)
+        else:
+            var_key = item
+        del item
+        assert self.ws.scan_storage is not None
+
+        if self.attr == 'val':
+            return self.ws.scan_storage.this_annual_contains_ndarray(
+                    var_key,
+                    sample_if_necessary=True)
+        elif self.attr == 'obs_val':
+            return self.ws.scan_storage.this_annual_contains_ndarray(
+                    Observation(prior_var_key=var_key),
+                    sample_if_necessary=True)
+        else:
+            raise NotImplementedError(self.attr)
+
     def __getitem__(self, item:str|ElementAnnualKey) -> jnp.ndarray:
         if isinstance(item, str):
             var_key = self.ws._annual_key(item)
@@ -587,6 +607,20 @@ class DistThisAnnual:
         self.ws = ws
         self.attr = attr
 
+    def __contains__(self, item:str|ElementAnnualKey) -> bool:
+        if isinstance(item, str):
+            var_key = self.ws._annual_key(item)
+        else:
+            var_key = item
+        del item
+        assert self.ws.scan_storage is not None
+
+        if self.attr == 'dist':
+            self._check_step_defined(var_key)
+            return var_key in self.ws.scan_storage.this_annual_dist_d
+        else:
+            raise NotImplementedError(self.attr)
+
     def __getitem__(self, item:str|ElementAnnualKey) -> Distribution:
         if isinstance(item, str):
             var_key = self.ws._annual_key(item)
@@ -617,7 +651,13 @@ class DistThisAnnual:
             raise NotImplementedError(self.attr)
 
     def _check_step_defined(self, var_key:ElementAnnualKey) -> None:
+        assert self.ws.scan_storage is not None
         if var_key in self.ws.scan_storage.this_annual_input_d:
+            # Hmm... this error message seems confusing.
+            # It is perfectly valid to read the elements of an annual
+            # variable defined in the prepare subphase.
+            # TODO: verify that access pattern is allowed, and adjust
+            # the wording of this error.
             raise NotImplementedError(
                     f'{var_key} is an annual variable defined prior to the scan'
                     ' (define_annual on model_element_prepare), so it has no'
@@ -821,8 +861,7 @@ class Workspace:
         if self.phase == Phase.Prior:
             return dist
         else:
-            if isinstance(dist, Distribution):
-                return right_pad_universal(dist)
+            return _right_pad_universal(dist)
 
     def mcmc_broadcast_ndarray(self, nd:jnp.ndarray) -> jnp.ndarray:
         if self.phase == Phase.Prior:
@@ -842,31 +881,19 @@ class Workspace:
         if self.phase == Phase.Prior:
             return dist
         else:
-            padded = right_pad_universal(dist)
+            padded = _right_pad_universal(dist)
             return padded.expand(dist.shape() + (self.n_mcmc,))
 
 
-def right_pad_universal(dist):
+def _right_pad_universal(base_dist:Distribution) -> Distribution:
     """
-    Right-pads ANY NumPyro distribution's batch_shape with (1,).
-    Safely handles both scalar parameters and matrix parameters.
+    Right-pads a NumPyro distribution's batch_shape with (1,).
     """
-    new_params = {}
-
-    # Look up the exact event dimensions required for each parameter
-    for param_name, constraint in dist.arg_constraints.items():
-        val = getattr(dist, param_name)
-        val = jnp.asarray(val)  # Ensure it is a JAX array
-
-        # constraint.event_dim tells us how many dimensions are at the end
-        # of the array that belong to the "event".
-        # We calculate the insertion axis to be right BEFORE the event dimensions.
-        event_dim = constraint.event_dim
-        insert_axis = val.ndim - event_dim
-
-        new_params[param_name] = jnp.expand_dims(val, axis=insert_axis)
-
-    # Re-instantiate the distribution using the reshaped parameters.
-    # Because we are calling the constructor anew, NumPyro will automatically
-    # calculate and set the correct _batch_shape for us!
-    return type(dist)(**new_params)
+    def _pad_param(x):
+        if hasattr(x, 'ndim'):
+            return x[..., None]
+        return x
+    rval = jax.tree_util.tree_map(_pad_param, base_dist)
+    assert rval._batch_shape == base_dist._batch_shape
+    rval._batch_shape = base_dist._batch_shape + (1,)
+    return rval

@@ -22,19 +22,6 @@ def test_co2e_objtensors():
                    (693912 + 4169)) < 10
 
 
-def test_no_off_by_one():
-    er = NIR2025_EmissionsResults()
-    total = er.total()
-
-    assert total.times[0] == 1990
-    # Reported Total + Land Use Total
-    assert abs(total.values[1] - (606392 + 49847)) < 10
-
-    assert total.times[-1] == 2023
-    assert abs(total.values[-1] -
-               (693912 + 4169)) < 10
-
-
 def _pparams(dist):
     return (dist.mu, dist.rolloff, dist.relerr)
 
@@ -152,3 +139,41 @@ def test_ktCO2e_numpyro_dist_pt_ca_years():
             if found_d is None:
                 found_d = (pt, 1990 + jj)
     assert found_d is not None, 'expected a sometimes-reported region value'
+
+
+def test_ktCO2e_numpyro_dist_pt_ca_years_observed_mask():
+    real_pts = [pt for pt in PT if pt != PT.XX]
+    sector = IPCC_Sector.SCS__Mining
+    ghg = GHG.CO2
+
+    masks = {}
+    ca_dist, pt_dists = ktCO2e_numpyro_dist_pt_ca_years(
+            sector, ghg, 1990, 34, masks=masks)
+
+    assert set(masks) == {'ca', 'pt'}
+    assert masks['ca'].shape == (34,)
+    assert masks['ca'].dtype == bool
+    assert masks['ca'].all()  # the national series is complete
+    assert set(masks['pt']) == set(real_pts)
+
+    arr_pt, _ = ktCO2e_dense_w_nan()
+    for pt in real_pts:
+        expected = np.isfinite(
+                arr_pt[idx_of_sector[sector],
+                       idx_of_ghg[ghg],
+                       idx_of_pt[pt], :34])
+        np.testing.assert_array_equal(masks['pt'][pt], expected)
+
+    # NT and NU are entirely missing before Nunavut was created in 1999.
+    assert not masks['pt'][PT.NT][:9].any()
+    assert not masks['pt'][PT.NU][:9].any()
+    assert masks['pt'][PT.BC].all()
+
+    # Supplying the mask must not change the fitted target distributions.
+    ca_dist2, pt_dists2 = ktCO2e_numpyro_dist_pt_ca_years(
+            sector, ghg, 1990, 34)
+    for vp, op in zip(_pparams(ca_dist), _pparams(ca_dist2)):
+        np.testing.assert_array_equal(vp, op)
+    for pt in real_pts:
+        for vp, op in zip(_pparams(pt_dists[pt]), _pparams(pt_dists2[pt])):
+            np.testing.assert_array_equal(vp, op)

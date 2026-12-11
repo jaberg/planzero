@@ -111,11 +111,12 @@ class SiteInference:
                 last_forecast_year=base.mv.year_0 + base.mv.n_posterior_years - 1,
                 data_cutoff=base.data_cutoff,
                 expect_all_sectors=base.expect_all_sectors,
-                num_warmup=base.num_warmup,
-                num_samples=base.num_samples,
-                thinning=base.thinning,
+                num_warmup=1,
+                num_samples=1,
                 add_builtins=False,
                 )
+        ablation.MCMC_args = base.MCMC_args
+        ablation._MCMC_args_by_group = dict(base._MCMC_args_by_group)
         for elem_id, elem in base.model_elements.items():
             if elem_id != strategy_elem_id:
                 ablation.add_element(
@@ -262,14 +263,14 @@ class SiteInference:
 
     def uncertain_sparkline_matrix_echart(self, div_id, v_unit):
         return national_emissions_by_sector_echart_from_stats(
-                ktCO2e_stats=self.site_model_summary_stats.all_sector_echart_ktCO2e,
+                ktCO2e_stats=self.site_model_summary_stats.national_by_sector_ktCO2e,
                 div_id=div_id,
                 v_unit=v_unit,
                 model_name=self.url_name)
 
     def sector_echart(self, sector, ghg:GHG|None, v_unit):
         ktCO2e_stats = \
-                self.site_model_summary_stats.per_sector_echart_ktCO2e[sector][ghg]
+                self.site_model_summary_stats.regional_ktCO2e[sector][ghg]
         return sectoral_emissions_by_region_echart_from_stats(
                 ktCO2e_stats=ktCO2e_stats,
                 sector=sector,

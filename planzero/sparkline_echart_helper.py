@@ -1,5 +1,3 @@
-import enum
-
 import jax.numpy as jnp
 import numpy as np
 
@@ -362,8 +360,8 @@ class SparklineEChartHelperBase(BaseBase):
         if self.cells_include_actuals:
             from .nir2025_site import NIR2025
             site_model = NIR2025()
-            self.nir2025_stats = (
-                    site_model.site_model_summary_stats.all_sector_echart_ktCO2e)
+            self.nir2025_stats \
+                    = site_model.site_model_summary_stats.national_by_sector_ktCO2e
 
     def add_data_for_sector(self, sector, sector_means, lbounds, ubounds):
         assert sector not in self.data_by_sector
@@ -829,7 +827,8 @@ class RegionalSparklineEChartHelperBase(BaseBase):
 
     n_rows = 2
     n_cols = 7
-    nir2025_stats: dict[PT|PseudoRegion, object]
+    nir2025_regional_stats: dict[PT|PseudoRegion, object]
+    nir2025_national_stats: object
 
     @property
     def v_unit_scale(self) -> float:
@@ -853,9 +852,17 @@ class RegionalSparklineEChartHelperBase(BaseBase):
 
         from .nir2025_site import NIR2025
         site_model = NIR2025()
-        self.nir2025_stats = (
+        self.nir2025_regional_stats = (
                 site_model.site_model_summary_stats
-                .per_sector_echart_ktCO2e[sector][ghg])
+                .regional_ktCO2e[sector][ghg])
+        if ghg is None:
+            self.nir2025_national_stats = (
+                    site_model.site_model_summary_stats
+                    .national_by_sector_ktCO2e[sector])
+        else:
+            self.nir2025_national_stats = (
+                    site_model.site_model_summary_stats
+                    .national_by_sector_ghg_ktCO2e[sector][ghg])
 
     def add_data_for_region(self, region, means, lbounds, ubounds):
         assert region not in self.data_by_region
@@ -900,19 +907,30 @@ class RegionalSparklineEChartHelperBase(BaseBase):
     def row_minmax(self, regions):
         row_ymax = -float('inf')
         row_ymin = float('inf')
+        lower_q, upper_q = self.credibility_interval_95
         for region in regions:
             data = self.data_by_region[region]
             row_ymax = max(row_ymax, max(data['ubounds']))
             row_ymin = min(row_ymin, min(data['lbounds']))
 
-            stats = self.nir2025_stats[region]
-            lower_q, upper_q = self.credibility_interval_95
+            stats = self.nir2025_regional_stats[region]
             row_ymax = max(
                     row_ymax,
                     max(stats.quantiles[upper_q]) * self.v_unit_scale)
             row_ymin = min(
                     row_ymin,
                     min(stats.quantiles[lower_q]) * self.v_unit_scale)
+            if region == PseudoRegion.NationalTotal:
+                # the national estimates can be different from
+                # the sum of regional stats, which is what's contained in the lines above
+                stats = self.nir2025_national_stats
+                row_ymax = max(
+                        row_ymax,
+                        max(stats.quantiles[upper_q]) * self.v_unit_scale)
+                row_ymin = min(
+                        row_ymin,
+                        min(stats.quantiles[lower_q]) * self.v_unit_scale)
+
 
         # round up to nearest 2-significant-digit number
         row_ymax = max(0, float(f'{row_ymax * 1.06:.2g}'))
@@ -923,7 +941,10 @@ class RegionalSparklineEChartHelperBase(BaseBase):
         xaxis_id, yaxis_id = self.append_cell_grid_and_axes(
                 row, col, row_ymin, row_ymax)
 
-        stats = self.nir2025_stats[region]
+        if region == PseudoRegion.NationalTotal:
+            stats = self.nir2025_national_stats
+        else:
+            stats = self.nir2025_regional_stats[region]
         years = stats.years
         lower_q, median_q, upper_q = self.actuals_q
 

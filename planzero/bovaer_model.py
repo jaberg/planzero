@@ -88,7 +88,7 @@ class Bovaer_Adoption_Limit(SiteModelElement):
     def model_element_prepare(self, ws:Workspace):
         ws.val.initial_carry[self.max_possible_fraction_on_bovaer] = jnp.zeros(())
         ws.dist.annual['max_increase_fraction'] = dists.Uniform().expand_by(
-                (ws.n_years,))
+                (ws.n_years,) + ws.mcmc_shape)
 
     @access_annual('max_increase_fraction')
     @access_this_carry(bovine_fraction_on_bovaer, shape=[], default=jnp.zeros(()))

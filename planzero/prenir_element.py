@@ -1,11 +1,13 @@
+import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dists
+from numpyro.distributions import kl as kl_mod
+from numpyro.distributions.truncated import LeftTruncatedDistribution
 
 from .enums import GHG, PT, IPCC_Sector
 from .nir2025 import (
     idx_of_ghg,
-    idx_of_pt,
     idx_of_sector,
     idx_of_year,
     ktCO2e_dense_w_nan,
@@ -25,23 +27,18 @@ from .scenario_model import (
 )
 from .sector_total_emissions_element import PseudoSector
 from .symmetric_blended_lognormal import (
+    LeftTruncatedMixtureSameFamily,
     SymmetricBlendedLogNormal,
-    kl_divergence_uniform_normal_mixture,
 )
 
 
 def abs_ktCO2e_weights(year:int) -> jnp.ndarray:
     # weights are abs( expected true value)
     # aka abs NIR2025 estimated national means
-    abs_ktCO2e = np.zeros((len(IPCC_Sector), len(GHG), len(PT) - 1))
-    arr_pt, arr_ca = ktCO2e_dense_w_nan()
+    abs_ktCO2e = np.zeros((len(IPCC_Sector), len(GHG)))
+    _, arr_ca = ktCO2e_dense_w_nan()
     arr_idx_of_year = idx_of_year[year]
-    abs_m_sgt = abs(arr_ca[:, :, arr_idx_of_year])
-    abs_ktCO2e[:] = abs_m_sgt[:, :, None]
-
-    abs_ktCO2e += np.where(np.isfinite(arr_pt[:, :, :, arr_idx_of_year]),
-                           abs(arr_pt[:, :, :, arr_idx_of_year]),
-                           0)
+    abs_ktCO2e[:] = abs(arr_ca[:, :, arr_idx_of_year])
 
     # zero-out and ignore the tiny sector-gas combinations
     abs_ktCO2e[ abs_ktCO2e < 10 ] = 0
@@ -66,15 +63,8 @@ class PreNIR_ModelElement(ModelElement):
     nir_year:int # e.g. 2025
     months_ahead:int # e.g. 4
     nir_years_key:GeneralKey
-    sector_ghg_nir_keys: dict[
-            tuple[IPCC_Sector, GHG],
-            dict[PT|PseudoRegion, GeneralKey]]
-    sector_ghg_subtotal_keys: dict[
-            IPCC_Sector,
-            dict[GHG, GeneralKey|AnnualKey]]
-    sector_region_ghg_subtotal_keys: dict[
-            tuple[IPCC_Sector, PT],
-            dict[GHG, GeneralKey|AnnualKey]]
+    sector_ghg_nir_keys: dict[tuple[IPCC_Sector, GHG], GeneralKey]
+    sector_ghg_subtotal_keys: dict[IPCC_Sector, dict[GHG, GeneralKey|AnnualKey]]
     expect_all_sectors:bool
 
     def __init__(
@@ -82,22 +72,14 @@ class PreNIR_ModelElement(ModelElement):
             nir_year:int,
             months_ahead:int,
             nir_years_key:GeneralKey,
-            sector_ghg_nir_keys: dict[
-                tuple[IPCC_Sector, GHG],
-                dict[PT|PseudoRegion, GeneralKey]],
-            sector_ghg_subtotal_keys: dict[
-                IPCC_Sector,
-                dict[GHG, GeneralKey|AnnualKey]],
-            sector_region_ghg_subtotal_keys: dict[
-                tuple[IPCC_Sector, PT],
-                dict[GHG, GeneralKey|AnnualKey]],
+            sector_ghg_nir_keys: dict[tuple[IPCC_Sector, GHG], GeneralKey],
+            sector_ghg_subtotal_keys: dict[IPCC_Sector, dict[GHG, GeneralKey|AnnualKey]],
             expect_all_sectors:bool=True,
             ):
         super().__init__()
         self.nir_years_key = nir_years_key
         self.sector_ghg_nir_keys = sector_ghg_nir_keys
         self.sector_ghg_subtotal_keys = sector_ghg_subtotal_keys
-        self.sector_region_ghg_subtotal_keys = sector_region_ghg_subtotal_keys
         self.expect_all_sectors = expect_all_sectors
         self.nir_year = nir_year
         self.months_ahead = months_ahead
@@ -112,7 +94,11 @@ class PreNIR_ModelElement(ModelElement):
 
     @property
     def version_id(self) -> VersionID:
-        return (1,)
+        return (#1,
+                #2, # truncation & mixture model handling
+                #3, # short-circuit skips missing data
+                4,  # no regional divergences, just the national totals
+                )
 
     @property
     def prediction_year(self) -> int:
@@ -133,23 +119,14 @@ class PreNIR_ModelElement(ModelElement):
 
     @varkey_property()
     def kl_keys(self) -> dict[
-            tuple[IPCC_Sector,
-                  GHG,
-                  PT|PseudoRegion],
+            tuple[IPCC_Sector, GHG],
             SubtotalVarKey]:
-        rval:dict[tuple[IPCC_Sector,
-                        GHG,
-                        PT|PseudoRegion],
-                  SubtotalVarKey] = {}
+        rval:dict[tuple[IPCC_Sector, GHG], SubtotalVarKey] = {}
         for sector in IPCC_Sector:
             for ghg in GHG:
                 if (sector, ghg) in near_zero_sector_ghgs():
                     continue
-                for pt in PT:
-                    if pt == PT.XX:
-                        continue
-                    rval[sector, ghg, pt] = self._subtotal_var_key(sector, ghg, pt)
-                rval[sector, ghg, PseudoRegion.NationalTotal] \
+                rval[sector, ghg] \
                         = self._subtotal_var_key(sector, ghg, PseudoRegion.NationalTotal)
         return rval
 
@@ -179,66 +156,49 @@ class PreNIR_ModelElement(ModelElement):
 
             for key in self.kl_keys.values():
                 assert isinstance(key.sector, IPCC_Sector)
-                assert key.ghg is not None
+                assert isinstance(key.ghg, GHG)
                 try:
-                    nir_d = self.sector_ghg_nir_keys[key.sector, key.ghg]
+                    nir_key = self.sector_ghg_nir_keys[key.sector, key.ghg]
                 except KeyError:
                     if self.expect_all_sectors:
                         raise
                     else:
                         ws.val.general[key] = jnp.zeros(())
                         continue
-                nir_dist_all_years_key = nir_d[key.region]
-                nir_dist_all_years = ws.dist.general[nir_dist_all_years_key]
+                nir_dist_all_years = ws.dist.general[nir_key]
                 if (isinstance(nir_dist_all_years, dists.ExpandedDistribution)
                     and isinstance(nir_dist_all_years.base_dist, SymmetricBlendedLogNormal)):
                     base_dist = nir_dist_all_years.base_dist
                     _, one = base_dist.shape()
                     assert one == 1, base_dist.shape()
                     # only integer getitem is implemented
-                    nir_dist_1 = base_dist[nir_idx_of_prediction_year]
-                    nir_dist = nir_dist_1[0]
+                    nir_year_1 = base_dist[nir_idx_of_prediction_year]
+                    nir_year = nir_year_1[0]
                 else:
                     raise NotImplementedError(nir_dist_all_years)
 
-                if isinstance(key.region, PT):
-                    weight = .5 * weights[idx_of_sector[key.sector],
-                                          idx_of_ghg[key.ghg],
-                                          idx_of_pt[key.region]]
-                    try:
-                        pred_key = self.sector_region_ghg_subtotal_keys[key.sector, key.region][key.ghg]
-                    except KeyError as err:
-                        err.add_note(f'key={key}')
-                        raise
-                elif key.region in PseudoRegion:
-                    assert key.region == PseudoRegion.NationalTotal
-                    weight = 0.5 * weights[idx_of_sector[key.sector],
-                                          idx_of_ghg[key.ghg],
-                                          :].sum()
-                    try:
-                        pred_key = self.sector_ghg_subtotal_keys[key.sector][key.ghg]
-                    except KeyError as err:
-                        err.add_note(f'key={key}')
-                        raise
-                else:
-                    raise NotImplementedError(key.region)
+                assert key.region == PseudoRegion.NationalTotal
+                weight = weights[idx_of_sector[key.sector], idx_of_ghg[key.ghg]]
+                try:
+                    pred_key = self.sector_ghg_subtotal_keys[key.sector][key.ghg]
+                except KeyError as err:
+                    err.add_note(f'key={key}')
+                    raise
 
                 if isinstance(pred_key, GeneralKey):
                     pred_dist = ws.dist.general[pred_key]
-                    prenir_score += self._helper(ws, key, weight, nir_dist, pred_dist)
                 elif isinstance(pred_key, AnnualKey):
                     pred_dist = ws.dist.annual[pred_key]
-
-                    # assigns ws.val.general[key] = kl
-                    prenir_score += self._helper(ws, key, weight, nir_dist, pred_dist)
                 else:
                     raise NotImplementedError(pred_key)
+                helper_contrib = self._helper(ws, key, weight, nir_year, pred_dist)
+                prenir_score += helper_contrib
 
             ws.val.general[self.prenir_score_key] = prenir_score
         else:
             raise NotImplementedError(ws.phase)
 
-    def _helper(self, ws, key, weight, nir_dist, pred_dist):
+    def _helper(self, ws, key, weight, nir_year, pred_dist):
         model_years = ws.val.general[years_key]
         match_mask = model_years == self.prediction_year
         if jnp.any(match_mask):
@@ -246,25 +206,61 @@ class PreNIR_ModelElement(ModelElement):
         else:
             raise NotImplementedError(self.prediction_year)
 
+        assert len(pred_dist._batch_shape) >= 2
+        assert pred_dist._batch_shape[0] == ws.comp.model.n_posterior_years
+        assert pred_dist._batch_shape[-1] == ws.n_mcmc
+
+        # Exact SBLN-vs-distribution KL. Interpret the per-MCMC prediction
+        # draws as n_mcmc equally-weighted mixture components with scalar
+        # batch shape, matching the Normal-mixture PreNIR semantics.
+        def _slice_param(x):
+            if hasattr(x, 'ndim') and x.ndim > 0 and x.shape[0] == model_years.shape[0]:
+                return x[model_idx_of_prediction_year]
+            return x
         if isinstance(pred_dist, dists.Normal):
-            pred_mu = pred_dist.loc
-            pred_sigma_pt = pred_dist.scale
-            mu_pred_year = pred_mu[model_idx_of_prediction_year]
-            sigma_pred_year = pred_sigma_pt[model_idx_of_prediction_year]
-            assert mu_pred_year.shape == (ws.n_mcmc,)
-            assert sigma_pred_year.shape == (ws.n_mcmc,)
-            assert nir_dist.shape() == ()
-            kl = kl_divergence_uniform_normal_mixture(
-                    nir_dist,
-                    q_mu=mu_pred_year,
-                    q_sigma=sigma_pred_year)
-            assert jnp.isfinite(kl), (
-                    key, mu_pred_year, sigma_pred_year)
+            base_year = jax.tree_util.tree_map(_slice_param, pred_dist)
+            base_year._batch_shape = pred_dist.batch_shape[1:]
+
+            mix_year = dists.MixtureSameFamily(
+                    mixing_distribution=dists.Categorical(
+                        probs=jnp.full(fill_value=1.0 / ws.n_mcmc,
+                                       shape=(ws.n_mcmc,))),
+                    component_distribution=base_year)
+            pred_year = mix_year
+        elif isinstance(pred_dist, LeftTruncatedDistribution):
+            base_year = jax.tree_util.tree_map(_slice_param, pred_dist.base_dist)
+            base_year._batch_shape = pred_dist.batch_shape[1:]
+
+            mix_year = dists.MixtureSameFamily(
+                    mixing_distribution=dists.Categorical(
+                        probs=jnp.full(fill_value=1.0 / ws.n_mcmc,
+                                       shape=(ws.n_mcmc,))),
+                    component_distribution=base_year)
+
+            # low's shape has been expanded to match pred_dist.shape by numpyro
+            # but we're counting on it broadcasting on the first dimension (years)
+            # and on the last dimension (mcmc samples)
+            assert isinstance(pred_dist.low, (np.ndarray, jnp.ndarray)), pred_dist.low
+            assert pred_dist.low.shape[0] == 1
+            assert pred_dist.low.shape[-1] == 1
+            pred_year = LeftTruncatedMixtureSameFamily(
+                    base_dist=mix_year,
+                    low=pred_dist.low[0, ..., 0])
+        else:
+            raise NotImplementedError(pred_dist)
+
+        assert nir_year.shape() == ()
+        assert pred_year.shape() == ()
+        kl = kl_mod.kl_divergence(nir_year, pred_year)
+
+        try:
+            assert jnp.isfinite(kl), (key, pred_dist)
             assert kl.shape == ()
             assert weight.shape == ()
             assert float(kl) >= 0
             assert float(weight) >= 0
             ws.val.general[key] = kl
             return kl * weight
-        else:
-            raise NotImplementedError(pred_dist)
+        except:
+            breakpoint()
+            raise
