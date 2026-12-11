@@ -21,7 +21,7 @@
 
 <!-- figure of model jelly bean graph -->
 
-<!-- key model metrics -->
+{{ blog.figure_kl_divergence_histogram()|safe }}
 
 
 <h2 id="conclusion">Conclusion</h2>
@@ -36,7 +36,158 @@ Until next time,
 </p>
 -->
 
-<h2 id="appendix-linear-trend-model"></h2>
+<h2 id="appendix-linear-trend-model">Appendix: Linear Trend Model</h2>
+
+<p>
+The Linear Trend model is the first probabilistic model in PlanZero that estimates
+emissions with trends over time, rather than as static normal distributions for each year.
+It is implemented as a {{siteref("Structural_Element", "structural element")|safe}}
+with one element for each sector and greenhouse gas pair.
+This appendix describes what the element models, how its parameters are estimated and calibrated, and how its results are checked.
+</p>
+
+<h3 id="a-lt-overview">Overview</h3>
+
+<p>
+For each sector and greenhouse gas pair,
+the element models the emissions of each of the 13 provinces and territories,
+and the national total, as a sum of latent regional levels.
+Each latent level follows a damped linear trend, and is observed through the NIR-2025 reported values,
+which are treated as noisy observations of the latent levels.
+The posterior of the latent levels is computed with a Kalman filter and a Rauch-Tung-Striebel smoother,
+and then reported as probability distributions for each year.
+</p>
+
+<h3 id="a-lt-latent">Latent levels and trends</h3>
+
+<p>
+For each region {{latex("i")|safe}}, the latent state at year {{latex("t")|safe}} has two components:
+a level {{latex("z_{t,i}")|safe}} and a growth rate {{latex("g_{t,i}")|safe}}.
+The level moves by the current growth rate, plus an innovation:
+</p>
+
+{{latex("z_{t+1,i} = z_{t,i} + g_{t,i} + \\eta_{t,i}, \\qquad \\mathrm{Var}(\\eta_{t,i}) = \\frac{k^2 \\, v_{t,i}}{s_i^2}")|safe}}
+
+<p>
+The growth rate is damped toward zero:
+</p>
+
+{{latex("g_{t+1,i} = \\phi_i \\, g_{t,i} + \\epsilon_{t,i}, \\qquad \\mathrm{Var}(\\epsilon_{t,i}) = \\sigma_i^2")|safe}}
+
+<p>
+where {{latex("v_{t,i}")|safe}} is the variance of the NIR-2025 target for that region and year,
+and {{latex("s_i")|safe}} is a scale that normalises each region to a comparable size.
+The damping {{latex("\\phi_i")|safe}} has a prior concentrated between 0.9 and 1.0,
+and {{latex("\\sigma_i")|safe}} has a half-normal prior with a small scale (0.01).
+So the growth rate changes slowly, and the level follows its trend, with year-to-year variation
+controlled by {{latex("k")|safe}}.
+</p>
+
+<h3 id="a-lt-observations">Observations and the national total</h3>
+
+<p>
+Each provincial value {{latex("y_{t,i}")|safe}} is observed as the latent level, plus a fixed offset and measurement noise:
+</p>
+
+{{latex("y_{t,i} = s_i z_{t,i} + m_i + e_{t,i}, \\qquad \\mathrm{Var}(e_{t,i}) = w_i \\, v_{t,i} + f_i^2")|safe}}
+
+<p>
+where {{latex("m_i")|safe}} is the prior offset for the region,
+{{latex("w_i")|safe}} is a calibrated multiplier on the target variance,
+and {{latex("f_i")|safe}} is an optional fixed regional floor, used for sectors without regional data.
+</p>
+
+<p>
+The national total is not observed separately from the regions.
+It is the sum of the latent regional levels, so that the national observation constrains their sum:
+</p>
+
+{{latex("y_{t,\\mathrm{ca}} = \\sum_i \\left( s_i z_{t,i} + m_i \\right) + e_{t,\\mathrm{ca}}, \\qquad \\mathrm{Var}(e_{t,\\mathrm{ca}}) = w_{\\mathrm{ca}} \\, v_{t,\\mathrm{ca}}")|safe}}
+
+<p>
+Two consequences follow from this structure.
+First, the regional and national values are additive: the posterior national level is exactly the sum of the posterior regional levels,
+and the national variance includes the covariance between regions, computed from the full posterior covariance.
+Second, the national target carries the reported national uncertainty, but the regional targets carry only the provincial data,
+which is why the regional and national estimates can disagree when the data do.
+</p>
+
+<h3 id="a-lt-reported">Latent and reported values</h3>
+
+<p>
+The element stores two sets of results.
+The <i>latent</i> values are the posterior of the true emissions, which are summed to give sector totals.
+The <i>reported</i> national value adds the national measurement noise to the latent national total,
+so that its spread is comparable to the NIR-2025 reported uncertainty.
+The reported national value is used to check the model against the reported uncertainty.
+</p>
+
+<h3 id="a-lt-nonnegative">Sectors that cannot be negative</h3>
+
+<p>
+Most sectors have non-negative emissions, and their distributions are truncated normals with a lower bound of zero.
+Sectors that can be negative, such as Harvested Wood Products and Forest Land,
+use an unbounded normal distribution.
+</p>
+
+<h3 id="a-lt-special">Special cases</h3>
+
+<p>
+Some sector-gas pairs need additional handling, which is recorded per pair in the calibration configuration described below.
+</p>
+<ul>
+    <li><b>Nationally reported sectors.</b> Ammonia, nitric acid, and petrochemical and carbon black production report zero emissions in all provinces and territories.
+    For these, each regional observation noise is set to a fixed floor,
+    either the value that makes independent regions sum to the national variance, or a fixed value.
+    Regions can also be ignored altogether, so that the national total alone informs the fit.</li>
+    <li><b>Missing regional years.</b> Some territories have no data in early years.
+    For selected pairs, a territory is omitted from the national total in those years,
+    so that the national constraint cannot push its latent level to implausible values.</li>
+    <li><b>Net emissions near zero.</b> Harvested wood products can change sign, so a purely relative uncertainty would shrink towards zero as net emissions approach zero.
+    For that pair, the national standard deviation has an absolute floor of 500 kt CO2e.</li>
+    <li><b>Large relative uncertainty.</b> Reported uncertainties are capped at 250%, to keep the lognormal tails numerically stable.</li>
+</ul>
+
+<h3 id="a-lt-calibration">Calibration</h3>
+
+<p>
+Three parameters are set for each sector-gas pair, and stored in <code>planzero/config/nir_ar2_model.yaml</code>:
+the level noise {{latex("k")|safe}}, the national measurement multiplier {{latex("w_{\\mathrm{ca}}")|safe}},
+and the optional regional settings above.
+Defaults apply to pairs that are not listed.
+</p>
+
+<p>
+The calibration aims to match the national reported variance.
+For each candidate {{latex("k")|safe}}, a surrogate version of the Kalman filter is run on posterior draws of the growth parameters,
+and the national multiplier is chosen to minimise the 80th percentile of the relative variance error over the 34 reference years.
+The best candidate is then checked against a full MCMC run, and the search repeats if the check fails.
+A pair is accepted when at least 80% of years are within the tolerance,
+which is 0.70 for most pairs.
+</p>
+
+<h3 id="a-lt-evaluation">Evaluation</h3>
+
+<p>
+Each sector-gas pair is tested in two ways, in <code>test_nir_ar2_model.py</code>.
+The variance check compares the sample variance of the reported national value with the NIR-2025 target variance,
+using the relative error against {{latex("\\max(v, 1\\,\\mathrm{kt}^2)")|safe}}.
+The divergence check uses the KL divergence between the model's national prediction and the NIR-2025 national distribution,
+weighted by the absolute size of the sector's emissions.
+Some pairs relax the variance tolerance, or ignore regional data,
+where the NIR-2025 data are inconsistent with the national total.
+These relaxations are recorded in the tests, with a comment explaining each one.
+</p>
+
+<h3 id="a-lt-limits">Limitations</h3>
+
+<p>
+The model is linear in its observations, so it can not represent skewed or strictly positive latent levels exactly.
+Its calibration uses a surrogate of the posterior, which is checked against a full run but is not identical to it.
+Its parameters are estimated for each pair separately, so comparisons between pairs are only approximate.
+Finally, the level and growth structure is a deliberate simplification, chosen to make the posterior tractable and easy to inspect,
+and it is not intended as a long-term forecast.
+</p>
 
 <ul class="actions special">
     {% if prev_url_filename %}

@@ -1,5 +1,7 @@
 import datetime
 
+import numpy as np
+
 from .blog import BlogPost, BlogStatus
 
 
@@ -23,3 +25,35 @@ class LinTrend(BlogPost):
             author="James Bergstra",
             status=BlogStatus.Draft,
             )
+
+    def figure_kl_divergence_histogram(self):
+        from .endpoints import completed_prob_registry
+        from .html import HTML_Matplotlib_Figure
+        reg = completed_prob_registry()
+        statnorm = reg['Static_Normals_2024_12_31']
+        lintrend = reg['LinearTrend_2024_12_31']
+
+        class RVAL(HTML_Matplotlib_Figure):
+            def build_figure_plt(self_, plt):
+                stats = lintrend.site_model_summary_stats.prenir_2025_m04
+                scores = [
+                        score
+                        for sector_scores in stats.scores_ca.values()
+                        for score in sector_scores.values()]
+                _, ax = plt.subplots(figsize=(6, 3))
+                bins = np.arange(0, 15, .25)
+                ax.hist(scores, bins=bins,  alpha=0.5,label="Linear Trend")
+
+                stats = statnorm.site_model_summary_stats.prenir_2025_m04
+                scores = [
+                        score
+                        for sector_scores in stats.scores_ca.values()
+                        for score in sector_scores.values()]
+                ax.hist(scores, bins=bins, alpha=0.5, label="Static Normals")
+
+                ax.set_xlabel('KL divergence (poorness-of-fit)')
+                ax.set_ylabel('Number of sector-GHG pairs')
+                ax.set_title('Linear Trend model: KL divergence from NIR-2025')
+                ax.legend(loc='upper right')
+                plt.tight_layout()
+        return RVAL()
