@@ -155,7 +155,7 @@ def test_decay():
     assert 2.99 * u.m <= b.sum() <= 3 * u.m
 
 
-def test_setdefault_zero():
+def test_setdefault_zero_in_place():
     a = annual_report(
         times=[10 * u.years, 12 * u.years],
         values=[1 * u.m, 2 * u.m])

@@ -536,7 +536,7 @@ class EstAnnex13ElectricityEmissionsTotal(object):
         target.plot(label='Annex13 (Target)', alpha=.5)
         plt.title('Emissions: Electricity from Combustion')
         plt.legend(loc='upper right')
-        plt.xlim(2004, max(max(estimate.times), max(target.times)) + 1)
+        plt.xlim(2004, max(max(self.total_co2e.times), max(target.times)) + 1)
 
     def echart_by_utilities(self):
         years = ipcc_canada.echart_years()

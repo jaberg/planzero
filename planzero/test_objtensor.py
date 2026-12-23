@@ -107,3 +107,8 @@ def test_sum_dim3():
     bar_sum_2 = bar.sum(2)
     assert bar_sum_2.dims == empty(A, A).dims
     assert bar_sum_2.buf == [3, 12, 21, 30]
+
+
+def test_obj():
+    foo = ObjectTensor(dims=[], strides=[], offset=1, buf=['a', 'b'])
+    assert foo.obj == 'b'

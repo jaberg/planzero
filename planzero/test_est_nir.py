@@ -1,3 +1,4 @@
+import matplotlib.pyplot as plt
 import pytest
 from .enums import PT
 from .ureg import u
@@ -88,3 +89,26 @@ def test_venting_sk():
             assert 137444 < obj.vSK[vp].values[3] < 137445
             checked = True
     assert checked
+
+
+def test_plot_annex13_electricity_total():
+    est = est_nir.EstAnnex13ElectricityEmissionsTotal()
+    try:
+        est.plot_vs_annex13_target()
+    finally:
+        plt.close('all')
+
+
+# Forest CH4 and N2O are all zero, so those subplots have no legend entries
+@pytest.mark.filterwarnings('ignore:No artists with labels found')
+@pytest.mark.parametrize('method', [
+    'plot_forest_emissions',
+    'plot_HWP_emissions',
+    'plot_total_co2e',
+])
+def test_plot_forest_and_harvested_wood_products(method):
+    est = est_nir.EstForestAndHarvestedWoodProducts()
+    try:
+        getattr(est, method)()
+    finally:
+        plt.close('all')
