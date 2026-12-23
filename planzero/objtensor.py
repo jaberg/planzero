@@ -149,8 +149,8 @@ class ObjectTensor(object):
 
     @property
     def obj(self):
-        assert dims == []
-        return buf[offset]
+        assert self.dims == []
+        return self.buf[self.offset]
 
     def __iter__(self):
         for dim_i in self.dims[0]:

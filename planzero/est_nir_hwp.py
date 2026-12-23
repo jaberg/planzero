@@ -26,8 +26,10 @@ from .ureg import (
     kt_by_ghg,
     )
 from . import eccc_nir_annex6
+from . import eccc_nir_annex9
 from . import ipcc_canada
 from . import objtensor
+from . import ptvalues
 from . import sts
 
 RPC = RoundwoodProductCategory

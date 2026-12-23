@@ -255,7 +255,7 @@ class VolumeSummary(pydantic.BaseModel):
                             volume_by_activity[aid][prod_id][ft] += float(row.Volume)
                         except (AssertionError, ValueError) as exc:
                             # volume could be e.g. "***"
-                            print('Warning, skipping volume', fdf)
+                            print('Warning, skipping volume', row)
                             continue
         return cls(
             year=year,
