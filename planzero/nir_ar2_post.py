@@ -7,12 +7,14 @@ from .blog import BlogPost, BlogStatus
 
 class LinTrend(BlogPost):
     """
-    This post introduces a purely-predictive probabilistic model called the Linear Trends model.
+    This post introduces a purely-predictive probabilistic "Linear Trends" model.
     The key mathematical assumption in this model is that
     annual emissions curves have a slope, and the slope typically changes smoothly.
-    The Linear Trends model has the property that near-term predictions are more precise and certain,
+    The Linear Trends model has the property that near-term predictions are
+    more accurate and more certain,
     and longer-term predictions are less precise and less certain.
-    PlanZero infers from NIR data how smoothly to model each region-sector-gas combination.
+    Statistical algorithms infer from NIR data how smoothly
+    emissions growth tends to change for each region-sector-gas combination.
     Unlike the Static Normals model which has served as the baseline model to date,
     the Linear Trends model makes plausible near-term forecasts.
     """
@@ -25,6 +27,15 @@ class LinTrend(BlogPost):
             author="James Bergstra",
             status=BlogStatus.Draft,
             )
+
+    def uncertain_sparkline_matrix_echart(self):
+        from .endpoints import completed_prob_registry
+        reg = completed_prob_registry()
+        site_inference = reg['LinearTrend_2024_12_31']
+        rval = site_inference.uncertain_sparkline_matrix_echart(
+                "banner_chart",
+                v_unit="Mt_CO2e")
+        return rval
 
     def figure_kl_divergence_histogram(self):
         from .endpoints import completed_prob_registry

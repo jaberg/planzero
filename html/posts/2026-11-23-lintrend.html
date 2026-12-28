@@ -11,20 +11,113 @@
 
 <b>Table of Contents</b>
 <ul>
-    <li><a href="#introduction">Introduction</a></li>
+    <li><a href="#overview">Overview</a></li>
+    <li><a href="#predictions">Predictions</a></li>
+    <li><a href="#metrics">Metrics</a></li>
     <li><a href="#conclusion">Conclusion</a></li>
-    <li><a href="#appendix-linear-trend-model">Appendix: Linear Trend Model</a></li>
+    <li><a href="#appendix-linear-trends-model">Appendix 1: Linear Trends Model</a></li>
 </ul>
 </div>
 
-<h2 id="introduction">Introduction</h2>
+<h2 id="overview">Overview</h2>
 
-<!-- figure of model jelly bean graph -->
+<p>
+Over the past few months, PlanZero has been transitioned to using {{siteref("Probabilistic Model", "probabilistic models")|safe}}
+to describe past and future emissions.
+The actual probabilistic model used for several recent posts was the
+{{siteref("Static Normals Model", "Static Normals model")|safe}},
+which was a very simple model.
+The Static Normals model served to introduce the idea of probabilistic modelling,
+to develop visualizations and metrics appropriate for a probabilistic model,
+and to prove that the concepts of {{siteref("Strategy Element", "strategies")|safe}} and {{siteref("Structural Element", "structural elements")|safe}}
+could be built on the mathematical basis of a probabilistic model to explore the probable impact of ideas for reducing emissions.
+This post introduces a different probabilistic model,
+the {{siteref("Linear Trends Model", "Linear Trends model")|safe}},
+which is more intuitive (at least to me) and more accurate.
+</p>
+
+<p>
+The Linear Trends model supposes that there is
+something like momentum in year-over-year emissions trends, and
+the process of inference in the model estimates
+</p>
+<ul>
+	<li>What that momentum is for each year?</li>
+	<li>How much that momentum changes from year to year?</li>
+	<li>What the emissions amount is for each year?</li>
+	<li>How much year-to-year variation in each kind of emission is just random observation noise rather than the continuation of a trend</li>
+</ul>
+<p>
+The details of the model are below in <a href="#appendix-linear-trends-model">Appendix 1: Linear Trends Model</a>.
+The model doesn't include reasons for trends (e.g. cars on the road, power plant projects, installed heat pumps etc.),
+it just looks at historical emissions data and tries to explain those emissions with these 3 factors.
+</p>
+
+<h2 id="predictions">Predictions</h2>
+
+<p>
+The Linear Trends model can make estimates and predictions of emissions.
+One of the results of inference in the Linear Trends model 
+is a sample of estimates for each sector-gas-region-year combination,
+for years 1990-2022.
+The sums of these estimates for each sector are shown below.
+Clicking a panel in the graphic will take you to another page showing the contributions to the
+sum for that sector.
+</p>
+
+<p>
+Another result of inference in the model is a sample of momentum values
+for each one of those sector-gas-region-year combinations,
+as well as noise amplitudes for each sector-gas-region combination, for how much
+the momentum and the estimated emission amount jump around.
+The sampled momentum values and noise parameters were used to
+extrapolate the sampled emission estimates into the future
+(i.e. generate possible future momentum values,
+and add random noise values to get possible future emissions).
+The sums of these extrapolations for each sector are shown below as continuations
+of the historical estimates, for years starting at 2023.
+Typically these predictions start out relatively
+{{siteref("Concentrated_Distribution", "concentrated")|safe}}, and then diffuse
+more or less quickly depending on the historical consistency of the emissions,
+to reflect greater uncertainty further into the future.
+</p>
+
+{{ blog.uncertain_sparkline_matrix_echart()|safe}}
+
+<p>
+The predictions shown in the graphic are more precise than the historical data for two reasons.
+The first reason is that observed emissions are modelled as a latent
+emission amount plus some observation noise, and the observation noise isn't shown.
+(It isn't shown because then the national totals would no longer be the sum of regional contributions.)
+The second reason is that there is a tension between
+(1) interpreting the NIR-2025 data as having the same relative
+uncertainty on provincial estimates as the national estimates, and
+(2) modelling the national total as the sum of independent region-gas contributions.
+The result of this interpretation and modelling is an under-estimation of
+variance in the national totals, and an over-estimation of the variance of regional contributions.
+I'm leaving it to future work to resolve the tension created by
+this interpretation and modelling, both of which are simplifying (incorrect) assumptions.
+</p>
+
+
+<h2 id="metrics">Metrics</h2>
 
 {{ blog.figure_kl_divergence_histogram()|safe }}
 
 
 <h2 id="conclusion">Conclusion</h2>
+<p>
+The Linear Trends model, introduced in this post, is a more intuitive
+and more accurate predictive model than the Static Normals model.
+It is a little more fiddly to create Linear Trends
+I would like to extend PlanZero in a number of ways using the techniques
+from the Linear Trends model as the standard statistical approach.
+Linear-Gaussian latent dynamics are
+broadly applicable to many annual time series related to emissions, such as
+annual activity levels driving emissions in various sectors,
+population projections,
+technology efficiencies over time, and climate-related annual statistics.
+</p>
 
 <!--
 <p>
@@ -36,10 +129,10 @@ Until next time,
 </p>
 -->
 
-<h2 id="appendix-linear-trend-model">Appendix: Linear Trend Model</h2>
+<h2 id="appendix-linear-trends-model">Appendix 1: Linear Trends Model</h2>
 
 <p>
-The Linear Trend model is the first probabilistic model in PlanZero that estimates
+The Linear Trends model is the first probabilistic model in PlanZero that estimates
 emissions with trends over time, rather than as static normal distributions for each year.
 It is implemented as a {{siteref("Structural_Element", "structural element")|safe}}
 with one element for each sector and greenhouse gas pair.

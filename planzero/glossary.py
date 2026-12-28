@@ -1028,6 +1028,28 @@ class Latent_Variable(GlossaryTerm):
                 }
 
 
+class Linear_Trends_Model(GlossaryTerm):
+    """
+    The <a href="/models/Linear_Trends_2024_12_31">Linear Trends model</a> is a PlanZero model,
+    whose defining feature
+    is that it assumes emissions tend to have steady year-over-year changes.
+    """
+
+    @property
+    def see_also(self) -> dict[str, str]:
+        return {
+            'PlanZero_Model': "a model of Canada's future emissions",
+        }
+
+    @property
+    def as_discussed_in_posts(self) -> list[tuple[object, str, str]]:
+        return [
+                (blog.LinTrend(), '#appendix-linear-trends-model', "Appendix 1: Linear Trends Model"),
+        ]
+
+
+
+
 class Main_Branch(GlossaryTerm):
     """PlanZero on GitHub generally has multiple git branches.
     The "main branch" is special, in that it is the one used to deploy the
