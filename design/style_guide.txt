@@ -10,10 +10,16 @@ there should not be spelling errors or grammatical errors.
 The writing should be clear and consise,
 with formality somewhere between prose for a general audience (e.g. newspaper)
 and scientific writing (e.g. conference or journal article).
-The target reader is university educated,
+The target reader for non-appendix sections is university educated,
 in one of either social science, physical science, statistics, or engineering.
 All material that might be associated with high-school education in North America,
 can be considered as expected background knowledge.
+The appendix sections may be written with a more specialized reading audience in mind,
+although the text should still be accessible to the same general audience. Appendix text
+might direct the reader (with e.g. links and references) to additional supporting material
+such as wikipedia articles, undergraduate or graduate university course material, or other
+similarity authoritative content from e.g. government agencies, non-governmental organizations, journalism organizations,
+think-tank style organizations and the like.
 
 
 General Guidelines on Capitalization
@@ -75,7 +81,9 @@ Insight posts are meant to communicate a discovery that is revealed by e.g. new 
 The structure of an insight post should
 1) start with an h2-level header called "Introduction"
 2) end with an h2-level header called "Conclusion"
+2) optionally include h2-level headers after the Conclusion, whose titles are prefixed with "Appendix {N}:" where {N} counts up e.g. 1, 2, 3, ...
 
 Insight posts should draw meaningful conclusions from the content they present, and state
 those conclusions in the conclusions section. The introduction should set up whatever context is necessary to foreshadow
-those conclusions.
+those conclusions. Sections in between the Introduction and Conclusion should provide supporting evidence for the conclusion
+and be written

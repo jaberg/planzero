@@ -30,7 +30,7 @@ class LinearTrend_2024_12_31(SiteInference):
                 scenario_model=scenario_model)
 
     def one_line_description(self) -> str:
-        return "Locally Linear trend estimates"
+        return "Locally-linear trend estimates"
 
     @property
     def show_on_models_page(self) -> bool:
@@ -52,7 +52,7 @@ class LinearTrend_2024_12_31(SiteInference):
 
     @property
     def pretty_name(self) -> str:
-        return 'Linear Trend (data-cutoff: 2024-12-31)'
+        return 'Linear Trends (data-cutoff: 2024-12-31)'
 
     @property
     def posts_developing_this_page(self) -> list[str]:

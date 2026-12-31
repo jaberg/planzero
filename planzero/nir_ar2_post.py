@@ -22,7 +22,7 @@ class LinTrend(BlogPost):
     def __init__(self):
         super().__init__(
             date=datetime.date(2026, 11, 23),
-            title='Linear Trend Modelling of NIR-2025',
+            title='Linear Trends Modelling of NIR-2025',
             url_filename="2026-11-23-lintrend",
             author="James Bergstra",
             status=BlogStatus.Draft,
@@ -53,7 +53,7 @@ class LinTrend(BlogPost):
                         for score in sector_scores.values()]
                 _, ax = plt.subplots(figsize=(6, 3))
                 bins = np.arange(0, 15, .25)
-                ax.hist(scores, bins=bins,  alpha=0.5,label="Linear Trend")
+                ax.hist(scores, bins=bins,  alpha=0.5,label="Linear Trends")
 
                 stats = statnorm.site_model_summary_stats.prenir_2025_m04
                 scores = [
@@ -62,9 +62,9 @@ class LinTrend(BlogPost):
                         for score in sector_scores.values()]
                 ax.hist(scores, bins=bins, alpha=0.5, label="Static Normals")
 
-                ax.set_xlabel('KL divergence (poorness-of-fit)')
+                ax.set_xlabel('KL-divergence (poorness-of-fit)')
                 ax.set_ylabel('Number of sector-GHG pairs')
-                ax.set_title('Linear Trend model: KL divergence from NIR-2025')
+                ax.set_title('Linear Trends model: KL-divergence from NIR-2025')
                 ax.legend(loc='upper right')
                 plt.tight_layout()
         return RVAL()

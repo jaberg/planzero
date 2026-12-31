@@ -184,7 +184,6 @@ class StackedAreaEChart(HTML_element):
             ofile.write(self.as_html())
 
     def as_html(self):
-        newline = '\n'
         return f"""
         <div id="{self.div_id}" style="width: {self.width_px}px; height: {self.height_px}px; margin: 0 auto;">
         </div>
@@ -242,7 +241,6 @@ class StackedAreaEChart(HTML_element):
           mychart_{self.div_id}.resize();
         }});
         </script>
-        <div>
         """
 
 
@@ -366,7 +364,6 @@ class UncertainSparklineMatrixEChart(HTML_element):
         return f'[{tmp}]'
 
     def as_html(self):
-        newline = '\n'
         return f"""
         <div id="{self.div_id}" style="width: {self.width}; height: {self.height}; margin: 0 auto;">
         </div>
@@ -426,7 +423,6 @@ class UncertainSparklineMatrixEChart(HTML_element):
           console.log("resizing");
         }});
         </script>
-        <div>
         """
 
 
