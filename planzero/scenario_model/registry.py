@@ -36,6 +36,7 @@ import hashlib
 import os
 import pickle
 import threading
+import time
 import warnings
 from dataclasses import dataclass
 
@@ -245,8 +246,7 @@ def _scan_available_inferences(force: bool = False) -> dict[tuple[str, str], Ava
                 except OSError:
                     mtime_ns = 0
                 infer_key = (submodel_version_hash, submodel_seed_hash)
-                assert infer_key not in discovered
-                discovered[infer_key] = AvailableInference(
+                available_inference = AvailableInference(
                     infer_key=infer_key,
                     model_name=model_name,
                     model_version_hash=model_version_hash,
@@ -256,6 +256,17 @@ def _scan_available_inferences(force: bool = False) -> dict[tuple[str, str], Ava
                     saved_sample_sites=saved_sample_sites,
                     mtime_ns=mtime_ns,
                 )
+                if infer_key in discovered:
+                    try:
+                        assert available_inference == discovered[infer_key]
+                    except AssertionError as err:
+                        err.add_note(f'name: {name}')
+                        err.add_note(f'parts: {parts}')
+                        err.add_note(f'sentinel_path: {sentinel_path}')
+                        err.add_note(f'discovered   : {discovered[infer_key].sentinel_path}')
+                        raise
+                else:
+                    discovered[infer_key] = available_inference
         except OSError:
             continue
 
@@ -353,14 +364,22 @@ def infer_sentinel_path(model_root: str,
             infer_sentinel_name(mcmc_group, version_hash, seed_hash))
 
 
-def infer_lock_path(
-        model_root: str,
-        mcmc_group: str, version_hash: str, seed_hash: str):
-    locks_dir = os.path.join(model_root, '.locks')
+def infer_lock_path(version_hash: str, seed_hash: str) -> str:
+    """Global lock for an infer_key (submodel version hash, seed hash).
+
+    The lock is registry-scoped, not parent-model scoped, because reuse and
+    deduplication are keyed by infer_key across the whole registry.
+    """
+    assert MODEL_REGISTRY_ROOT, "env var PLANZERO_MODEL_REGISTRY_ROOT not set"
+    assert len(version_hash) < MAX_NAME_LEN, (
+            "catch accidentally long strings", version_hash)
+    assert len(seed_hash) < MAX_NAME_LEN, (
+            "catch accidentally long strings", seed_hash)
+    assert '_' not in version_hash
+    assert '_' not in seed_hash
+    locks_dir = os.path.join(MODEL_REGISTRY_ROOT, '.locks')
     os.makedirs(locks_dir, exist_ok=True)
-    return os.path.join(
-            locks_dir,
-            f'{infer_sentinel_name(mcmc_group, version_hash, seed_hash)}.lock')
+    return os.path.join(locks_dir, f'infer_{version_hash}_{seed_hash}.lock')
 
 
 class NoAvailableSentinel(Exception): pass
@@ -425,6 +444,7 @@ def _compute_mcmc_submodel(
     # 2. the return value of this function is determined
     # 3. the string keys in this function's return value
     #    can be used to load the samples.
+    t0 = time.time()
     
     version_hash = submodel.version_hash()
     seed_hash = _rng_key_hash(rng_key)
@@ -471,12 +491,16 @@ def _compute_mcmc_submodel(
     with open(sentinel_tmp, 'wb') as ofile:
         pickle.dump((model_name, model_version_hash, model_seed_hash), ofile)
         pickle.dump(saved_sample_sites, ofile)
+        diagnostics = getattr(mcmc, 'planzero_mcmc_diagnostics', None)
+        pickle.dump(diagnostics, ofile)
     os.replace(sentinel_tmp, local_sentinel)
     infer_key = (version_hash, seed_hash)
     _register_inference(
             model_root, model_name, model_version_hash, model_seed_hash,
             infer_key, local_sentinel, saved_sample_sites)
 
+    t1 = time.time()
+    print(msg_prefix, '_compute_mcmc_submodel took', t1 - t0, 'seconds')
     return (model_root, saved_sample_sites)
 
 
@@ -493,13 +517,7 @@ def _compute_mcmc_submodel_with_lock(
 ) -> tuple[str, dict[VarKey, str]]:
     version_hash = submodel.version_hash()
     seed_hash = _rng_key_hash(rng_key)
-    model_root = infer_model_root(
-            model_name,
-            version_hash=model_version_hash,
-            seed_hash=model_seed_hash,
-            family_basename=family_basename)
-    lockpath = infer_lock_path(
-            model_root, mcmc_group, version_hash, seed_hash)
+    lockpath = infer_lock_path(version_hash, seed_hash)
     lock = filelock.FileLock(lockpath, timeout=timeout)
     with lock:
         return _compute_mcmc_submodel(

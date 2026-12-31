@@ -13,7 +13,6 @@ def test_compute_model_ef_man_other_smoke():
             data_cutoff=datetime.date(year=2024, month=12, day=31),
             sectors=[IPCC_Sector.Enteric_Fermentation,
                      IPCC_Sector.SCS__Manufacturing__Other],
-            num_warmup=90,
             num_samples=11,
             just_efman_testing=True,
             )
@@ -29,7 +28,6 @@ def test_compute_model_ef_man_other_long():
             sectors=[IPCC_Sector.Enteric_Fermentation,
                      IPCC_Sector.SCS__Manufacturing__Other],
             just_efman_testing=True,
-            #num_warmup=90,
             #num_samples=11,
             )
     elem = sm.model_elements['Cattle_StaticNormals_ModelElement']
@@ -48,7 +46,6 @@ def test_compute_model_ef_man_other_and_something_else():
             sectors=[IPCC_Sector.Enteric_Fermentation,
                      IPCC_Sector.SCS__Manufacturing__Other,
                      IPCC_Sector.SCS__Public_Electricity_and_Heat],
-            num_warmup=90,
             num_samples=11,
             )
 

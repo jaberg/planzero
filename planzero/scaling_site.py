@@ -23,8 +23,6 @@ class ScalingSiteInference(prob.SiteInference):
         scenario_model = Scaling_ScenarioModel(
                 data_cutoff=data_cutoff,
                 last_forecast_year=2050,
-                num_warmup=1500,
-                num_samples=500,
                 )
         super().__init__(
                 scenario_model_registry_name=registry_name,

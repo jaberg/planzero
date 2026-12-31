@@ -1,0 +1,382 @@
+{% include "pre-main.html" %}
+<div id="main">
+<section class="post">
+    <header class="major">
+        <span class="date">{{blog.date.strftime("%b %d, %Y")}}</span>
+        <h1>{{blog.status_title_html}}</h1>
+        <p>{{blog.about}}</p>
+    </header>
+
+<div class="table-of-contents toc-rule">
+
+<b>Table of Contents</b>
+<ul>
+    <li><a href="#h2_intro">Introduction</a></li>
+    <li><a href="#predictions">Predictions</a></li>
+    <li><a href="#metrics">Metrics</a></li>
+    <li><a href="#conclusion">Conclusion</a></li>
+    <li><a href="#appendix-linear-trends-model">Appendix 1: Linear Trends Model</a></li>
+</ul>
+</div>
+
+<h2 id="h2_intro">Introduction</h2>
+
+<p>
+Over the past few months, PlanZero has transitioned to using {{siteref("Probabilistic Model", "probabilistic models")|safe}}
+to describe past and future emissions.
+The specific probabilistic model used for several recent posts was the
+{{siteref("Static Normals Model", "Static Normals model")|safe}},
+which was a very simple model.
+The Static Normals model served to introduce the idea of probabilistic modelling,
+to develop visualizations and metrics appropriate for a probabilistic model,
+and to prove that the concepts of {{siteref("Strategy Element", "strategies")|safe}} and {{siteref("Structural Element", "structural elements")|safe}}
+could be built on the mathematical basis of a probabilistic model to explore the probable impact of ideas for reducing emissions.
+This post introduces a different probabilistic model,
+the {{siteref("Linear Trends Model", "Linear Trends model")|safe}},
+which is more intuitive (at least to me) and more accurate.
+</p>
+
+<p>
+The Linear Trends model supposes that there is
+something like momentum in year-over-year emissions trends, and
+the process of inference in the model estimates primarily:
+</p>
+<ul>
+	<li>The momentum is for each year,</li>
+	<li>The emissions amount for each year,</li>
+	<li>The change in momentum from year to year, and</li>
+	<li>The observation noise in each year's emissions.</li>
+</ul>
+<p>
+The details of the model are below in <a href="#appendix-linear-trends-model">Appendix 1: Linear Trends Model</a>.
+The model doesn't include reasons for trends (e.g., cars on the road, power plant projects, installed heat pumps).
+It just looks at historical emissions data and tries to explain those emissions in terms of the four factors above.
+</p>
+
+<h2 id="predictions">Predictions</h2>
+
+<p>
+The Linear Trends model can make estimates and predictions of emissions.
+One of the results of inference in the Linear Trends model
+is a sample of estimates for each sector-gas-region-year combination,
+for years 1990-2022.
+The sums of these estimates for each sector are shown below.
+Clicking a panel in the graphic will take you to another page showing the contributions to the
+sum for that sector.
+</p>
+
+<p>
+Another result of inference in the model is a sample of momentum values
+for each one of those sector-gas-region-year combinations,
+as well as noise amplitudes for each sector-gas-region combination
+that control how much the momentum and the estimated emission amount jump around.
+The sampled momentum values and noise parameters were used to
+extrapolate the sampled emission estimates into the future
+(i.e., imagine generating possible future momentum values,
+and adding random noise values to get possible future emissions,
+even though the implementation uses mathematical shortcuts to avoid generating a large number of random hypothetical scenarios).
+The sums of these extrapolations for each sector are shown below as continuations
+of the historical estimates, for years starting at 2023.
+Typically these predictions start out relatively
+{{siteref("Concentrated_Distribution", "concentrated")|safe}}, and then diffuse
+more or less quickly depending on the historical consistency of the emissions,
+to reflect greater uncertainty further into the future.
+</p>
+
+{{ blog.uncertain_sparkline_matrix_echart()|safe}}
+
+<p>
+The predictions shown in the graphic are more precise than the historical data for two reasons.
+The first reason is that observed emissions are modelled as a latent
+emission amount plus some observation noise, and the observation noise isn't shown.
+(It isn't shown because then the national totals would no longer be the sum of regional contributions.)
+The second reason is that there is a tension between
+(1) interpreting the NIR-2025 data as having the same relative
+uncertainty on provincial estimates as the national estimates, and
+(2) modelling the national total as the sum of independent region-gas contributions.
+The result of this interpretation and modelling is an underestimation of
+variance in the national totals, and an overestimation of the variance of regional contributions.
+I'm leaving it to future work to resolve the tension created by
+this interpretation and modelling, both of which are simplifying (incorrect) assumptions.
+</p>
+
+
+<h2 id="metrics">Metrics</h2>
+
+<p>
+PlanZero determines model accuracy by {{siteref("NIR_Prediction", "NIR prediction")|safe}}.
+As of writing, PlanZero implements a single prediction challenge:
+PreNIR-2025-m04, which is described in <a href="TODO">this post</a>.
+PreNIR-2025-m04 is the challenge of predicting the NIR-2025 data 4 months prior to publication,
+which is to say, using only data available prior to mid-December 2024.
+(In the PlanZero implementation, the information cut-off date for PreNIR-2025-m04
+is set generously to Dec 31, 2024.)
+PreNIR-2025-m04 is specifically the challenge of predicting the most recent year's emissions in
+NIR-2025 (emissions for 2023) in the sense of predicting a set of sector-gas-region
+probability densities over possible 2023 emission amounts, so that the predicted national totals
+approximately match the NIR-2025 national totals for 2023
+(including the NIR-2025 uncertainty on those totals.)
+The PreNIR-2025-m04 challenge is for a model to produce probability densities
+with low KL-divergence from the reported 2023 data in NIR-2025.
+For a qualitative sense of scale,
+a divergence of 0 means a perfect fit, divergences less than 1 look like good fits,
+and divergences much above 1 look wrong by being centred in the wrong location,
+or being too broad or too concentrated.
+The graphic below shows the KL-divergences of predictions from the Linear Trends model
+compared to the KL-divergences from the Static Normals model.
+</p>
+
+{{ blog.figure_kl_divergence_histogram()|safe }}
+
+<p>
+The overall result visible in the graphic is that
+the KL-divergences of Linear Trends predictions are, overall, far lower than the KL-divergences
+of the Static Normals predictions.
+Only about 10% of Linear Trends' KL-divergences are above 1.0,
+as opposed to about 70% of Static Normals' KL-divergences.
+The worst sector for the Linear Trends model is Residential {{CO2}} emission, at 5.63.
+The worst sector for the Static Normals model is Adipic Acid Production {{N2O}} emission, at 14.37.
+The PreNIR-2025-m04 challenge is ultimately to minimize a single score for the model,
+which weights the KL divergences across sector-gas combinations by the absolute value
+of how big their emissions ever were since 1990, so that prediction of the largest sectors is most important.
+The Linear Trends weighted divergence is 0.812, much better (closer to zero) than the Static Normals' 3.271.
+(The Static Normal score improved relative to <a href="TODO">this post</a>
+because an improved analytic computation of KL divergence used in the inference procedure
+for both Static Normals and Linear Trends inference.)
+</p>
+
+<p>
+The worst-predicted sector-gas combinations in the Linear Trends' model, as of writing, are:
+</p>
+<ol>
+	<li><a href="/models/LinearTrend_2024_12_31/sectors/Stationary_Combustion_Sources/Residential/">Residential {{CO2}}</a>: 5.63</li>
+	<li><a href="/models/LinearTrend_2024_12_31/sectors/Transport/Aviation/Domestic_Aviation_(Civil)/">Domestic Aviation (Civil) {{CO2}}</a>: 4.53</li>
+	<li><a href="/models/LinearTrend_2024_12_31/sectors/Transport/Marine/Domestic_Navigation/">Domestic Navigation {{CO2}}</a>: 4.21</li>
+	<li><a href="/models/LinearTrend_2024_12_31/sectors/Stationary_Combustion_Sources/Commercial_and_Institutional/">Commercial and Institutional [Heating] {{CO2}}</a>: 3.42 </li>
+	<li><a href="/models/LinearTrend_2024_12_31/sectors/Cropland/">Cropland {{CO2}}</a>: 2.93</li>
+</ol>
+<p>
+Other gas emissions are in the top-10 worst-predicted combinations;
+I believe the top-5 are all {{CO2}} simply because the
+non-zero sector-gas combinations involving {{CO2}} are so much more numerous.
+Clicking through the links above or viewing the graphic above in the Predictions section,
+we see that even in these cases the predictions are quite accurate in the sense that
+the predicted probability density appears to be close to the reported density.
+These worst-case Linear Trends predictions have high divergence scores because they're too confident (or in other words, too precise) and they are failing to predict the larger uncertainty that is
+present in the NIR-2025 reported emissions.
+</p>
+
+<p>
+Addressing these worst-predicted sector-gas combinations is not trivial.
+The prediction quality of these worst-predicted sector-gas combinations can be improved
+by per-sector-gas tuning of model parameters (e.g. the
+{{latex("k")|safe}},
+{{latex("\phi")|safe}},
+and {{latex("\sigma")|safe}} described in <a href="#appendix-linear-trends-model">Appendix 1</a>).
+But my eduction in statistics cautions me against optimizing too much for PreNIR-2025-m04 because
+the more effort I put into tuning the model with regard to these particular metrics,
+the greater the risk that I <i>over-fit</i> the model
+(overfitting here would mean tuning the model in a way that doesn't
+generalize to e.g. future years' emissions beyond 2023).
+Instead, I think the way to address these worst-predicted sector-gas combinations
+(from a modelling perspective)
+at this point in PlanZero's development is to incorporate the NIR-2026 data that was submitted
+earlier this year by ECCC to the IPCC.
+With a future "PreNIR-2026-m04" superceding PreNIR-2025-m04 to provide a measure of what is
+well-predicted and poorly-predicted, it is statistically valid to tune model parameters
+with regards to PreNIR-2025-m04 metrics.
+After that tuning is done, further prediction improvements should be sought on a sector-by-sector
+basis by incorporating sector-specific data or models, as appropriate to each sector.
+</p>
+
+<h2 id="conclusion">Conclusion</h2>
+<p>
+The Linear Trends model introduced in this post is both qualitatively and quantiatively
+superior to the Static Normals model.
+It is qualitatively better in that it reflects what seems an obvious fact, which is that
+emissions have, in fact, been changing over time.
+Quantitatively, the weighted-average KL-divergence of its 2023 predictions from
+the published 2023 emissions are just 0.812, a large step toward a perfect score of 0
+from the 3.271 scored by the Static Normals.
+Thanks to decades of research in statistics, signal processing, and machine learning,
+this model is not even more computationally expensive than the Static Normals model.
+Except for being slightly more complex to describe, I think the Linear Trends model
+is better than the Static Normals model in every way.
+Over the next several PlanZero posts, I plan to further-improve the accuracy and precision
+of the Linear Trends model, configure Linear Trends-style modelling as the basis for the
+Scaling model, and proceed with sector-by-sector research to improve prediction quality
+and coverage of major emission-reduction technologies.
+</p>
+
+<p>
+Until then,
+</p>
+
+<p>
+- James Bergstra
+</p>
+
+<h2 id="appendix-linear-trends-model">Appendix 1: Linear Trends Model</h2>
+
+<p>
+The Linear Trends model is the first probabilistic model in PlanZero that estimates
+emissions with trends over time, rather than as static normal distributions for each year.
+It is implemented as a {{siteref("Structural_Element", "structural element")|safe}}
+with one element for each sector and greenhouse gas pair.
+This appendix describes what the element models, how its parameters are estimated and calibrated, and how its results are checked.
+</p>
+
+<h3 id="a-lt-overview">Overview</h3>
+
+<p>
+For each sector and greenhouse gas pair,
+the element models the emissions of each of the 13 provinces and territories,
+and computes the national total as a sum of latent regional levels.
+Each latent level follows a damped linear trend, and is observed through the NIR-2025 reported values,
+which are treated as noisy observations of the latent levels.
+The posterior of the latent levels is computed with a Kalman filter and a Rauch-Tung-Striebel smoother,
+and then reported as probability distributions for each year.
+</p>
+
+<h3 id="a-lt-latent">Latent levels and trends</h3>
+
+<p>
+For each region {{latex("i")|safe}}, the latent state at year {{latex("t")|safe}} has two components:
+a level {{latex("z_{t,i}")|safe}} and a growth rate {{latex("g_{t,i}")|safe}}.
+The level moves by the current growth rate, plus an innovation:
+</p>
+
+{{latex("z_{t+1,i} = z_{t,i} + g_{t,i} + \\eta_{t,i}, \\qquad \\mathrm{Var}(\\eta_{t,i}) = \\frac{k^2 \\, v_{t,i}}{s_i^2}")|safe}}
+
+<p>
+The growth rate is damped toward zero:
+</p>
+
+{{latex("g_{t+1,i} = \\phi_i \\, g_{t,i} + \\epsilon_{t,i}, \\qquad \\mathrm{Var}(\\epsilon_{t,i}) = \\sigma_i^2")|safe}}
+
+<p>
+where {{latex("v_{t,i}")|safe}} is the variance of the NIR-2025 target for that region and year,
+and {{latex("s_i")|safe}} is a scale that normalizes each region to a comparable size.
+The damping {{latex("\\phi_i")|safe}} has a prior concentrated between 0.9 and 1.0,
+and {{latex("\\sigma_i")|safe}} has a half-normal prior with a small scale (0.01).
+So the growth rate changes slowly, and the level follows its trend, with year-to-year variation
+controlled by {{latex("k")|safe}}.
+</p>
+
+<h3 id="a-lt-observations">Observations and the national total</h3>
+
+<p>
+Each provincial value {{latex("y_{t,i}")|safe}} is observed as the latent level plus an offset and measurement noise:
+</p>
+
+{{latex("y_{t,i} = s_i z_{t,i} + m_i + e_{t,i}, \\qquad \\mathrm{Var}(e_{t,i}) = w_i \\, v_{t,i} + f_i^2")|safe}}
+
+<p>
+where {{latex("m_i")|safe}} is the prior offset for the region,
+{{latex("w_i")|safe}} is a calibrated multiplier on the target variance,
+and {{latex("f_i")|safe}} is an optional fixed regional floor, used for sectors without regional data.
+</p>
+
+<p>
+The national total is not observed separately from the regions.
+It is the sum of the latent regional levels, so that the national observation constrains their sum:
+</p>
+
+{{latex("y_{t,\\mathrm{ca}} = \\sum_i \\left( s_i z_{t,i} + m_i \\right) + e_{t,\\mathrm{ca}}, \\qquad \\mathrm{Var}(e_{t,\\mathrm{ca}}) = w_{\\mathrm{ca}} \\, v_{t,\\mathrm{ca}}")|safe}}
+
+<p>
+Two consequences follow from this structure.
+First, the regional and national values are additive: the posterior national level is exactly the sum of the posterior regional levels,
+and the national variance includes the covariance between regions, computed from the full posterior covariance.
+Second, the national target carries the reported national uncertainty, but the regional targets carry only the provincial data,
+which is why the regional and national estimates can disagree when the data do.
+</p>
+
+<h3 id="a-lt-reported">Latent and reported values</h3>
+
+<p>
+The element stores two sets of results.
+The <i>latent</i> values are the posterior of the true emissions, which are summed to give sector totals.
+The <i>reported</i> national value adds the national measurement noise to the latent national total,
+so that its spread is comparable to the NIR-2025 reported uncertainty.
+The reported national value is used to check the model against the reported uncertainty.
+</p>
+
+<h3 id="a-lt-nonnegative">Sectors that cannot be negative</h3>
+
+<p>
+Most sectors have non-negative emissions, and their distributions are truncated normals with a lower bound of zero.
+Sectors that can be negative, such as Harvested Wood Products and Forest Land,
+use an unbounded normal distribution.
+</p>
+
+<h3 id="a-lt-special">Special cases</h3>
+
+<p>
+Some sector-gas pairs need additional handling, which is recorded per pair in the calibration configuration described below.
+</p>
+<ul>
+    <li><b>Nationally reported sectors.</b> Ammonia Production, Nitric Acid Production, and Petrochemical and Carbon Black Production report zero emissions in all provinces and territories.
+    For these, each regional observation noise is set to a fixed floor,
+    either the value that makes independent regions sum to the national variance, or a fixed value.
+    Regions can also be ignored altogether, so that the national total alone informs the fit.</li>
+    <li><b>Missing regional years.</b> Some territories have no data in early years.
+    For selected pairs, a territory is omitted from the national total in those years,
+    so that the national constraint cannot push its latent level to implausible values.</li>
+    <li><b>Net emissions near zero.</b> Harvested Wood Products can change sign, so a purely relative uncertainty would shrink toward zero as net emissions approach zero.
+    For that pair, the national standard deviation has an absolute floor of 500 kt CO2e.</li>
+    <li><b>Large relative uncertainty.</b> Reported uncertainties are capped at 250% to keep the lognormal tails numerically stable.</li>
+</ul>
+
+<h3 id="a-lt-calibration">Calibration</h3>
+
+<p>
+Three parameters are set for each sector-gas pair and stored in <code>planzero/config/nir_ar2_model.yaml</code>:
+the level noise {{latex("k")|safe}}, the national measurement multiplier {{latex("w_{\\mathrm{ca}}")|safe}},
+and the optional regional settings above.
+Defaults apply to pairs that are not listed.
+</p>
+
+<p>
+The calibration aims to match the national reported variance.
+For each candidate {{latex("k")|safe}}, a surrogate version of the Kalman filter is run on posterior draws of the growth parameters,
+and the national multiplier is chosen to minimize the 80th percentile of the relative variance error over the 34 reference years.
+The best candidate is then checked against a full MCMC run, and the search repeats if the check fails.
+A pair is accepted when at least 80% of years are within the tolerance,
+which is 0.70 for most pairs.
+</p>
+
+<h3 id="a-lt-evaluation">Evaluation</h3>
+
+<p>
+Each sector-gas pair is tested in two ways, in <code>test_nir_ar2_model.py</code>.
+The variance check compares the sample variance of the reported national value with the NIR-2025 target variance,
+using the relative error against {{latex("\\max(v, 1\\,\\mathrm{kt}^2)")|safe}}.
+The divergence check uses the KL divergence between the model's national prediction and the NIR-2025 national distribution,
+weighted by the absolute size of the sector's emissions.
+Some pairs relax the variance tolerance, or ignore regional data,
+where the NIR-2025 data are inconsistent with the national total.
+These relaxations are recorded in the tests, with a comment explaining each one.
+</p>
+
+<h3 id="a-lt-limits">Limitations</h3>
+
+<p>
+The model is linear in its observations, so it cannot represent skewed or strictly positive latent levels exactly.
+Its calibration uses a surrogate of the posterior, which is checked against a full run but is not identical to it.
+Its parameters are estimated for each pair separately, so comparisons between pairs are only approximate.
+Finally, the level and growth structure is a deliberate simplification, chosen to make the posterior tractable and easy to inspect,
+and it is not intended as a long-term forecast.
+</p>
+
+<ul class="actions special">
+    {% if prev_url_filename %}
+    <li><a href="/posts/{{prev_url_filename}}" class="button">Previous</a></li>
+    {% endif %}
+    {% if next_url_filename %}
+    <li><a href="/posts/{{next_url_filename}}" class="button">Next</a></li>
+    {% endif %}
+</ul>
+</section>
+</div>
+{% include "post-main.html" %}

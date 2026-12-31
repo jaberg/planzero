@@ -17,6 +17,8 @@ from .nir_model import (
 )
 from .scenario_model import (
     AnnualKey,
+    MCMC_Arguments,
+    NUTS_Arguments,
     Workspace,
     define,
     define_annual,
@@ -65,7 +67,8 @@ class StaticNormals_ModelElement(NIR_ModelElement):
                 #1.9, # tweaked logic here, new ktCO2e dists, init_uniform, target_accept_prob way up at .995
                 # 1.91, # <-- tweaked epsilon for fishing emissions
                 # and also empirical_prior for nationally reported sectors
-                1.92, # new KL quadrature implementation
+                #1.92, # new KL quadrature implementation
+                1.93, # raised floor on PT variance by several orders of magnitude
 
                 # Idea: if some PT contribs are too tiny, then just
                 #       cut their contribution to the national total
@@ -106,26 +109,8 @@ class StaticNormals_ModelElement(NIR_ModelElement):
         # it's cheating to use data here, but
         # the scales are so wildly different it's hard to avoid
         # sharp curvatures without putting each PT on its own scale
-        arr_pt, arr_ca = ktCO2e_dense_w_nan()
+        arr_pt, _ = ktCO2e_dense_w_nan()
 
-        # TODO: we don't even use emission_scale anymore
-        debug = False # and ws.phase == Phase.Prior
-
-        if debug:
-            print('arr_ca', arr_ca[idx_of_sector[self.sector],
-                               idx_of_ghg[self.ghg],
-                               ])
-
-            from .nir2025 import (
-                ktCO2e_numpyro_dist_pt_ca_years,
-            )
-            ca_dist, _ = ktCO2e_numpyro_dist_pt_ca_years(
-                    self.sector, self.ghg,
-                    year_0=ws.year_0,
-                    n_years=34)
-            print('mu', ca_dist.mu)
-
-            # print('emission scale', emission_scale)
         pt_mean = np.nanmean(
                 arr_pt[idx_of_sector[self.sector], idx_of_ghg[self.ghg]],
                 dtype=np.float64,
@@ -139,6 +124,14 @@ class StaticNormals_ModelElement(NIR_ModelElement):
         relative_pt_scale = []
         assert isinstance(pt_var, np.ndarray)
         assert isinstance(pt_mean, np.ndarray)
+
+        # don't normalize anything smaller than this
+        min_scale_ktCO2e = {
+            GHG.CO2: 10.0,
+            GHG.CH4: 1.0,
+            GHG.N2O: 1.0,
+        }.get(self.ghg, 0.1)
+
         for pt_var_ii, pt_mean_ii in zip(pt_var, pt_mean):
             if np.isfinite(pt_mean_ii):
                 relative_pt_mean.append(pt_mean_ii)
@@ -149,20 +142,14 @@ class StaticNormals_ModelElement(NIR_ModelElement):
 
             if np.isfinite(pt_var_ii):
                 relative_pt_scale.append(
-                        np.sqrt(1e-12 + pt_var_ii + variance_baseline))
+                        np.sqrt(min_scale_ktCO2e ** 2 + pt_var_ii + variance_baseline))
             else:
-                relative_pt_scale.append(1e-12 + variance_baseline)
+                relative_pt_scale.append(min_scale_ktCO2e ** 2 + variance_baseline)
 
         jnp_rel_pt_loc = jnp.array(relative_pt_mean, dtype=jnp.float64).reshape(
                 (n_regions,) + ws.mcmc_broadcast_shape)
         jnp_rel_pt_scale = jnp.array(relative_pt_scale, dtype=jnp.float64).reshape(
                 (n_regions,) + ws.mcmc_broadcast_shape)
-
-        if debug:
-            print('pt_var', pt_var)
-            print('pt_mean', pt_mean)
-            print('rel_loc', jnp_rel_pt_loc)
-            print('rel_scale', jnp_rel_pt_scale)
 
         return jnp_rel_pt_loc, jnp_rel_pt_scale, 0
 
@@ -225,6 +212,17 @@ class StaticNormals_ModelElement(NIR_ModelElement):
 
 class StaticNormals_ScenarioModel(NIR_ScenarioModel):
 
+    special_handling = (
+            (
+                (IPCC_Sector.Transport__Other__Other , GHG.N2O),
+                (IPCC_Sector.Transport__Road__Heavy_Duty_Diesel_Vehicles , GHG.CO2),
+                (IPCC_Sector.Transport__Road__Heavy_Duty_Gasoline_Vehicles , GHG.CH4),
+            ),
+            (),
+            (),
+            (),
+            )
+
     def __init__(self,
                  data_cutoff:datetime.date,
                  last_forecast_year=2050,
@@ -236,10 +234,11 @@ class StaticNormals_ScenarioModel(NIR_ScenarioModel):
         super().__init__(
                 last_forecast_year=last_forecast_year,
                 data_cutoff=data_cutoff,
-                num_warmup=1500,
+                num_warmup=250,
                 num_samples=500,
                 expect_all_sectors=(sectors==IPCC_Sector),
                 )
+
         # num samples can be larger if scenario_model/computation.py
         # can free some memory as it goes... as of writing, it does not.
         for sector in IPCC_Sector:
@@ -257,6 +256,29 @@ class StaticNormals_ScenarioModel(NIR_ScenarioModel):
                                 snorm_elem.ktCO2e_pt_keys.values())
                         self.mv.forgettable_dist_keys.add(
                                 snorm_elem.ktCO2e_ca_key)
+
+                        if (sector, ghg) in self.special_handling[0]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=500,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments())
+                        elif (sector, ghg) in self.special_handling[1]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=1000,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments())
+                        elif (sector, ghg) in self.special_handling[2]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=500,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
+                        elif (sector, ghg) in self.special_handling[3]:
+                            self._MCMC_args_by_group[mcmc_group] = MCMC_Arguments(
+                                    num_warmup=1000,
+                                    num_samples=self.MCMC_args.num_samples,
+                                    NUTS_args=NUTS_Arguments(target_accept_prob=.9))
+
+
 
         self.add_emissions_sums()
         self.add_element_prenir_2025_m04()

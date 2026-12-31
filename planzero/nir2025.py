@@ -185,6 +185,21 @@ def near_zero_sector_ghgs():
     return rval
 
 
+def emissions_can_be_negative(sector: IPCC_Sector, ghg: GHG) -> bool:
+    """Return whether a sector-GHG can have physically negative emissions.
+
+    The rule is sector-level for now; ``ghg`` is accepted so future
+    sector-gas exceptions can be added without changing call sites.
+    """
+    del ghg
+    return sector in {
+        IPCC_Sector.Harvested_Wood_Products,
+        IPCC_Sector.Forest_Land,
+        IPCC_Sector.Cropland,
+        IPCC_Sector.Settlements,
+    }
+
+
 def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
     """Returns  ca_dist, pt_dists""" # XXX backward rel to fn name
     arr_pt, arr_ca = ktCO2e_dense_w_nan()
@@ -207,18 +222,15 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
             # happens with wastewater CO2 only case I think
             unc = 1.0 # 100% uncertainty
 
-        if sector in [IPCC_Sector.Harvested_Wood_Products,
-                      IPCC_Sector.Forest_Land,
-                      IPCC_Sector.Cropland,
-                      IPCC_Sector.Settlements, # some provinces sometimes have negative settlement emissions
-                     ]:
+        if emissions_can_be_negative(sector, ghg):
             # Case 2: sectors that can be negative or positive
             rolloff = 100 # kt CO2e
             eps = 1
             ca_dist = SymmetricBlendedLogNormal.rolloff_relerr(
                 mu=ktco2e_ca,
                 rolloff=rolloff,
-                relerr=unc)
+                relerr=unc,
+                only_positive_support=False)
 
             pt_dists = []
 
@@ -230,13 +242,13 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                         mu=0,
                         rolloff=rolloff,
                         relerr=max(unc, 1.0),
-                        )
+                        only_positive_support=False)
                 else:
                     pt_dist = SymmetricBlendedLogNormal.rolloff_relerr(
                         mu=ktco2e_pt[idx_of_pt[pt]],
                         rolloff=rolloff,# * abs(ktco2e_pt[idx_of_pt[pt]]) / abs(ktco2e_ca) + eps,
                         relerr=unc,
-                        )
+                        only_positive_support=False)
                 pt_dists.append(pt_dist)
         else:
             # Case 2: sectors that cannot be negative
@@ -246,7 +258,8 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                 ca_dist = SymmetricBlendedLogNormal.rolloff_relerr(
                     mu=pos_ktco2e_ca,
                     rolloff=pos_ktco2e_ca * .1 + eps, # small -> one-sided dist
-                    relerr=unc)
+                    relerr=unc,
+                    only_positive_support=True)
             except Exception as e:
                 raise Exception(sector, ghg, ktco2e_ca, unc) from e
 
@@ -257,8 +270,8 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                 return SymmetricBlendedLogNormal.rolloff_relerr(
                     mu=.5 * eps,
                     rolloff=.01 * eps, # very little no negative mass
-                    relerr=.5
-                    )
+                    relerr=.5,
+                    only_positive_support=True)
 
             for pt in PT:
                 if pt == PT.XX:
@@ -283,7 +296,7 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                             mu=max(pt_nanmean_over_time, eps),
                             rolloff=max(pt_nanmean_over_time, eps) * .1, # small relative to mu -> one-sided dist
                             relerr=0.7, # uncertainty on order of mean
-                            )
+                            only_positive_support=True)
                 else:
                     try:
                         if ktco2e_pt[idx_of_pt[pt]] < eps:
@@ -293,8 +306,8 @@ def ktCO2e_numpyro_dist_pt_ca(sector:IPCC_Sector, ghg:GHG, year:int):
                             pt_dist = SymmetricBlendedLogNormal.rolloff_relerr(
                                 mu=ktco2e_pt[idx_of_pt[pt]],
                                 rolloff=.1 * ktco2e_pt[idx_of_pt[pt]], # small relative to mu -> one-sided dist
-                                relerr=unc
-                                )
+                                relerr=unc,
+                                only_positive_support=True)
                     except Exception as e:
                         raise Exception(sector, ghg, pt, ktco2e_pt[idx_of_pt[pt]]) from e
                 pt_dists.append(pt_dist)
@@ -333,35 +346,71 @@ def _ktCO2e_numpyro_dist_pt_ca_years_nonneg(
     n_real_pts, _ = ktco2e_pt.shape
 
     assert ktco2e_ca.min() >= 0
-
-    # shift zeros to small positive numbers
-    mu_ca = np.maximum(ktco2e_ca, 1)
-
-    small_scale = np.maximum(mu_ca.max() / 1000, 1 / n_real_pts)
-    mu_pt_w_nan = np.maximum(ktco2e_pt, small_scale)
-    rel_pt = np.full_like(mu_pt_w_nan, unc)
+    mu_ca = ktco2e_ca
+    mu_pt_w_nan = np.maximum(ktco2e_pt, 0)
 
     # assign entirely nan rows to be near-zero
-    nanmean_over_time = np.nanmean(mu_pt_w_nan, axis=1)  # (13,)
-    mu_pt_w_nan[np.isnan(nanmean_over_time)] = small_scale
-    rel_pt[np.isnan(nanmean_over_time)] = 10  # 1000% uncertainty
-
+    nanmean_over_time = np.nanmean(ktco2e_pt, axis=1)  # (13,)
+    mu_pt_w_nan[np.isnan(nanmean_over_time)] = 0
     # fill in remaining nan elements
     mu_pt = np.where(np.isfinite(mu_pt_w_nan),
                      mu_pt_w_nan,
                      nanmean_over_time[:, None])
-    rel_pt[~np.isfinite(mu_pt_w_nan)] = 2 # 200% uncertainty
 
-    # minimum uncertainty for Nunavut for years prior to creation
-    rel_pt[idx_of_pt[PT.NU]][:idx_of_year[1999]] = 0.01
-
+    # default rel_pt to match national unc coefficient
+    rel_pt = np.full_like(ktco2e_pt, fill_value=unc)
+    rel_pt[np.isnan(nanmean_over_time)] *= 10 # heuristic
+    rel_pt[~np.isfinite(mu_pt_w_nan)] *= 3 # heuristic
     assert np.all(np.isfinite(mu_pt))
 
-    # make these distributions nearly log-normal
-    rolloff_ca = mu_ca / 1000
-    roll_pt = mu_pt / 1000
+    # heuristic: small uncertainty for Nunavut row for years prior to creation
+    rel_pt[idx_of_pt[PT.NU]][:idx_of_year[1999]] = 0.01
+
+    # heuristic - cap uncertainty to 250%, the lognormal has too long a tail when the uncertainty
+    # is too high (e.g. sampling domestic aviation N2O emissions > 10Mt CO2e b/c of 700% uncertainty)
+    rel_pt = np.clip(rel_pt, 0.001, 2.50)
+
+    # 1000 ktCO2e rolloff at e.g. 1% uncertainty means that
+    # 1000 * 1% = 10 ktCO2e is the scale on the normal in the SBLN
+    # However, uncertainty in several areas ranges from 100-1000%.
+    # values with large uncertainty are typically small. So both the scale
+    # and the uncertainty must be incorporated into a heuristic for rolloff.
+    rolloff_ca = np.full_like(mu_ca, fill_value=0.1 * np.maximum(10, ktco2e_ca[-10:].max()))
+    roll_pt = np.full_like(mu_pt, fill_value=rolloff_ca)
 
     return mu_ca, rolloff_ca, unc, mu_pt, roll_pt, rel_pt
+
+
+def national_relative_uncertainty_by_year(
+        sector:IPCC_Sector,
+        ghg:GHG,
+        years:np.ndarray,
+        ) -> np.ndarray:
+    """National relative uncertainty, interpolated linearly by year.
+
+    Capped at 250% for numeric stability.
+    """
+    pc_unc_2023 = uncertainty_percent_by_IPCC_Sector_GHG_2023().get(
+        (sector, ghg), 100.0)
+    pc_unc_1990 = uncertainty_percent_by_IPCC_Sector_GHG_1990().get(
+        (sector, ghg), 100.0)
+    if not np.isfinite(pc_unc_2023):
+        pc_unc_2023 = 100.0
+    if not np.isfinite(pc_unc_1990):
+        pc_unc_1990 = 100.0
+    unc = np.interp(
+        years,
+        [1990., 2023.],
+        [pc_unc_1990, pc_unc_2023]) / 100.
+    return np.clip(unc, 0.01, 2.50)
+
+
+# Absolute lower bound on the national standard deviation, in ktCO2e, for
+# sector-gas pairs whose net emissions can pass near zero, where a purely
+# relative uncertainty would be implausibly small.
+ABSOLUTE_UNCERTAINTY_FLOOR_KT = {
+        (IPCC_Sector.Harvested_Wood_Products, GHG.CO2): 500.0,
+        }
 
 
 def ktCO2e_numpyro_dist_pt_ca_years(
@@ -369,6 +418,7 @@ def ktCO2e_numpyro_dist_pt_ca_years(
         ghg:GHG,
         year_0:int,
         n_years:int,
+        masks:dict | None = None,
         ) -> tuple[SymmetricBlendedLogNormal, dict[PT, SymmetricBlendedLogNormal]]:
     """Vectorized version of ktCO2e_numpyro_dist_pt_ca.
 
@@ -379,6 +429,19 @@ def ktCO2e_numpyro_dist_pt_ca_years(
     The returned distributions differ from the single-year version in case 1:
     instead of unit Normals, the positive near-zero SymmetricBlendedLogNormal
     is used.
+
+    If ``masks`` is provided it is populated with the observed-data masks:
+
+    ``masks['ca']``
+        Boolean array of shape ``(n_years,)``.
+    ``masks['pt']``
+        Dictionary keyed by :class:`PT`, each value a boolean array of shape
+        ``(n_years,)``.
+
+    ``True`` marks a real observation.  ``False`` marks an entry that was
+    filled in by the missing-data heuristics below; a downstream likelihood
+    such as the Kalman filter must ignore those entries rather than treating
+    the heuristic value as data.
     """
     years = np.arange(year_0, year_0 + n_years)
     arr_pt, arr_ca = ktCO2e_dense_w_nan()
@@ -394,53 +457,52 @@ def ktCO2e_numpyro_dist_pt_ca_years(
     real_pt_idx = np.asarray([idx_of_pt[pt] for pt in real_pts])  # (13,)
     ktco2e_pt = arr_pt[sr, gh, real_pt_idx[:, None], yr_ii[None, :]]  # (13, n_years)
 
-    pc_unc_2023 = uncertainty_percent_by_IPCC_Sector_GHG_2023().get(
-        (sector, ghg), 100.0)
-    pc_unc_1990 = uncertainty_percent_by_IPCC_Sector_GHG_1990().get(
-        (sector, ghg), 100.0)
-    if not np.isfinite(pc_unc_2023):
-        pc_unc_2023 = 100.0
-    if not np.isfinite(pc_unc_1990):
-        pc_unc_1990 = 100.0
-    unc = np.interp(
-        years,
-        [1990., 2023.],
-        [pc_unc_1990, pc_unc_2023]) / 100.
-    unc = np.maximum(unc, 0.01)
+    if masks is not None:
+        masks['ca'] = np.isfinite(ktco2e_ca)
+        masks['pt'] = {
+            pt: np.isfinite(ktco2e_pt[pp])
+            for pp, pt in enumerate(real_pts)
+            }
 
-    # can-be-negative bool
-    # some provinces sometimes have negative settlement emissions
-    can_neg = sector in [
-        IPCC_Sector.Harvested_Wood_Products,
-        IPCC_Sector.Forest_Land,
-        IPCC_Sector.Cropland,
-        IPCC_Sector.Settlements,
-        ]
+    unc = national_relative_uncertainty_by_year(sector, ghg, years)
 
-    if can_neg:
+    if emissions_can_be_negative(sector, ghg):
+        only_positive_support = False
         mu_ca, rolloff_ca, relerr_ca, mu_pt, roll_pt, rel_pt\
                 = _ktCO2e_numpyro_dist_pt_ca_years_real(
                     ktco2e_ca,
                     ktco2e_pt,
                     unc)
-
     else:
+        only_positive_support = True
         mu_ca, rolloff_ca, relerr_ca, mu_pt, roll_pt, rel_pt\
                 = _ktCO2e_numpyro_dist_pt_ca_years_nonneg(
                     ktco2e_ca,
                     ktco2e_pt,
                     unc)
 
+    abs_floor_kt = ABSOLUTE_UNCERTAINTY_FLOOR_KT.get((sector, ghg))
+    if abs_floor_kt is not None:
+        # Relative uncertainty shrinks with a net total near zero, so keep the
+        # standard deviation at least abs_floor_kt.
+        # The standard deviation is about relerr * |mu| / 3, so relerr is
+        # raised to 3 * floor / |mu|.
+        relerr_ca = np.maximum(
+            np.asarray(relerr_ca, dtype=np.float64),
+            3.0 * abs_floor_kt / np.maximum(np.abs(np.asarray(mu_ca, dtype=np.float64)), 1e-9))
+
     ca_dist = SymmetricBlendedLogNormal.rolloff_relerr(
         mu=mu_ca,
         rolloff=rolloff_ca,
-        relerr=relerr_ca)
+        relerr=relerr_ca,
+        only_positive_support=only_positive_support)
 
     pt_dists = {
         pt: SymmetricBlendedLogNormal.rolloff_relerr(
             mu=mu_pt[pp],
             rolloff=roll_pt[pp],
-            relerr=rel_pt[pp])
+            relerr=rel_pt[pp],
+            only_positive_support=only_positive_support)
         for pp, pt in enumerate(real_pts)
         }
 
@@ -652,16 +714,6 @@ class NIR2025(DynamicElement):
                 ipcc_sector=sector,
                 ghg=ghg)
 
-
-# TODO: DELETE
-def NIR2025_EmissionsResults():
-    state = State(
-        name=f'foo',
-        t_start=1990 * u.years)
-    state.add_project(NIR2025())
-    state.run_until(2024 * u.years)
-    rval = state.compute_annual_emissions()
-    return rval
 
 
 def uncertainty_percent_by_IPCC_Sector_GHG_2023():

@@ -102,7 +102,7 @@ class BlogPost(BaseModel):
         pass
 
 
-from .nir_ar2_post import AR2
+from .nir_ar2_post import LinTrend  # noqa: F401
 
 
 class Glossary(BlogPost):

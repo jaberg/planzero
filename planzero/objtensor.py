@@ -516,28 +516,38 @@ from_dict = ObjectTensor.from_dict
 # sts.py adds SparseTimeSeries to this
 _types_for_pint_to_ignore = (ObjectTensor,)
 
-# This seems to work for mul
-def _no_pint_operators(value, *args, **kwargs):
-    if isinstance(value, _types_for_pint_to_ignore):
-        raise TypeError("Skip STS classes")
-    return _orig_to_magnitude(value, *args, **kwargs)
 
-# adding this as the above wasn't doing the trick for
-# `Quantity + SparseTimeSeries`
+def _should_defer_to_ignored_type(other):
+    return isinstance(other, _types_for_pint_to_ignore)
+
+
 def _Quantity_add_sub(self, other, op):
-    if isinstance(other, _types_for_pint_to_ignore):
+    if _should_defer_to_ignored_type(other):
         return NotImplemented
     return _orig_add_sub(self, other, op)
 
 
-if pint.compat._to_magnitude.__name__ == '_to_magnitude':
-    _orig_to_magnitude = pint.compat._to_magnitude
-    pint.compat._to_magnitude = _no_pint_operators
-    # also replace symbol imports in other modules as required
-    pint.facets.plain.quantity._to_magnitude = _no_pint_operators
+def _Quantity_mul_div(self, other, *args, **kwargs):
+    if _should_defer_to_ignored_type(other):
+        return NotImplemented
+    return _orig_mul_div(self, other, *args, **kwargs)
+
+
+# Pint 0.26 moved magnitude conversion into registry._into_magnitude, so the
+# older _to_magnitude monkeypatch no longer intercepts Quantity * / @ operations.
+# Wrapping the Quantity operator methods works across pint versions and fails
+# loudly if pint's API changes.
+if not getattr(pint.Quantity._add_sub, "_planzero_ignores_objtensor", False):
+    if not hasattr(pint.Quantity, "_mul_div"):
+        raise RuntimeError("pint.Quantity._mul_div not found; planzero pint compatibility patch needs updating")
 
     _orig_add_sub = pint.Quantity._add_sub
+    _Quantity_add_sub._planzero_ignores_objtensor = True
     pint.Quantity._add_sub = _Quantity_add_sub
+
+    _orig_mul_div = pint.Quantity._mul_div
+    _Quantity_mul_div._planzero_ignores_objtensor = True
+    pint.Quantity._mul_div = _Quantity_mul_div
 
 def apply_elemwise(fn, ot_args):
     if len(ot_args) == 1:

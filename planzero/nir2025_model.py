@@ -57,7 +57,10 @@ class NIR2025_ModelElement(NIR_ModelElement):
         # are used to train other model elements, so this version
         # should be changed when the values change.
         return (#2,
-                3, # new def of ktCO2e_numpyro_dist_pt_ca_years fn
+                #3, # new def of ktCO2e_numpyro_dist_pt_ca_years fn
+                #3.1, # more tuning of ^^
+                #3.2, # more tuning of ^^
+                3.3, # more tuning of ^^
                 )
 
     @varkey_property()
@@ -90,7 +93,10 @@ class NIR2025_ModelElement(NIR_ModelElement):
                 self.sector, self.ghg,
                 year_0=ws.year_0,
                 n_years=34)
+        # TODO: pass masks argument, store where the distributions are valid
         ws.dist.general[self.ca_key] = ws.mcmc_expand(ca_dist)
+        if ws.phase == Phase.Posterior:
+            assert ws.dist.general[self.ca_key].base_dist.only_positive_support == ca_dist.only_positive_support
         for pt, key in self.pt_keys.items():
             ws.dist.general[key] = ws.mcmc_expand(pt_dists_by_pt[pt])
 
@@ -134,6 +140,10 @@ class NIR2025_ModelElement(NIR_ModelElement):
 
 
 class Bypass_Sector_GHG_Observation(Sector_GHG_Observation):
+    """
+    Over-ride the base class model_element_postprocess functionality
+    to avoid fitting to any data.
+    """
 
     @property
     def identifier(self) -> str:
@@ -141,7 +151,8 @@ class Bypass_Sector_GHG_Observation(Sector_GHG_Observation):
 
     @property
     def version_id(self) -> VersionID:
-        return (1,)
+        return (2, # only_positive_support flag in use
+                )
 
     @access_annual(Sector_GHG_Observation._contributors, annual_shape=[])
     @define_annual(Sector_GHG_Observation.ktCO2e_ca, annual_shape=[], posterior_only=True)
@@ -157,9 +168,9 @@ class Bypass_Sector_GHG_Observation(Sector_GHG_Observation):
             # ensure that we alias values to match the aliased distributions
             ws.comp.set_ndarray(self.ktCO2e_pt[pt], ws.val.annual[key])
 
-        ws.val.annual[self.ktCO2e_ca] = sum(
-                ws.val.annual[keys[0]]
-                for keys in self.ktCO2e_pt_contributors.values())
+        assert len(self.ktCO2e_ca_contributors['ca']) == 1
+        contrib_key_ca = self.ktCO2e_ca_contributors['ca'][0]
+        ws.val.annual[self.ktCO2e_ca] = ws.val.annual[contrib_key_ca]
 
 
 class NIR2025_ScenarioModel(NIR_ScenarioModel):
@@ -180,7 +191,16 @@ class NIR2025_ScenarioModel(NIR_ScenarioModel):
                     self.add_element(elem, mcmc_group=str((sector.value, ghg.value)))
         self.add_emissions_sums(fit_to_data=False)
 
-    def _add_Sector_GHG_Observation(self, sector, ghg, mcmc_group, fit_to_data:bool, nir_elem):
+    def _add_Sector_GHG_Observation(
+            self,
+            sector,
+            ghg,
+            mcmc_group,
+            fit_to_data:bool,
+            nir_elem,
+            contributor_elem=None,
+            ):
+        assert not fit_to_data
         sgo = Bypass_Sector_GHG_Observation(
                 sector=sector,
                 ghg=ghg,

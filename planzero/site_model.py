@@ -59,11 +59,15 @@ class SiteModelSummaryStats:
     # to determine which GHGs to show
     GHGs_for_sector: dict[IPCC_Sector, list[GHG]]
 
-    all_sector_echart_ktCO2e: dict[
+    national_by_sector_ktCO2e: dict[
             IPCC_Sector|PseudoSector, AnnualTimeSeriesStats]
 
-    # sector -> ghg (None means all GHGs) -> region
-    per_sector_echart_ktCO2e: dict[
+    national_by_sector_ghg_ktCO2e: dict[
+            IPCC_Sector|PseudoSector,
+            dict[GHG, AnnualTimeSeriesStats]]
+
+    # sector -> ghg (None means all GHGs) -> region (PseudoRegion means all regions)
+    regional_ktCO2e: dict[
             IPCC_Sector,
             dict[GHG|None, dict[PT|PseudoRegion, AnnualTimeSeriesStats]]]
 
@@ -85,7 +89,7 @@ class SiteModelSummaryStats:
 
     @property
     def predicted_emissions_2050_ktCO2e(self) -> None|ScalarStats:
-        total = self.all_sector_echart_ktCO2e.get(
+        total = self.national_by_sector_ktCO2e.get(
                 PseudoSector.Total_without_LULUCF)
         if total is None:
             return None
@@ -133,7 +137,13 @@ def _annual_stats_from_sample(
         raise ValueError(
                 f'sample has {arr.shape[0]} years, expected {len(years)}')
 
-    quantile_values = np.quantile(arr, q=QUANTILE_LEVELS, axis=1)
+    try:
+        quantile_values = np.quantile(arr, q=QUANTILE_LEVELS, axis=1)
+    except Exception as err:
+        err.add_note(f'min {arr.min()}')
+        err.add_note(f'max {arr.max()}')
+        err.add_note(f'shape {arr.shape}')
+        raise
     mean_values = np.mean(arr, axis=1)
     return AnnualTimeSeriesStats(
             years=np.asarray(years, dtype=np.int32),
@@ -170,7 +180,7 @@ def _shapes_from_comp(comp:Computation) -> dict[VarKey, list[int]]:
     for vk, dist in comp._dist_d.items():
         dshape = dist.shape()
         rval.setdefault(vk, dshape)
-        assert rval[vk] == dshape
+        assert rval[vk] == dshape, (vk, rval[vk], dshape)
     return rval
 
 
@@ -220,7 +230,7 @@ def _p_net_zero_2050(
     return float(np.mean(np.asarray(total_ems)[idx_2050] < 0))
 
 
-def _all_sector_echart_stats(
+def _national_by_sector_stats(
         scenario_model:NIR_ScenarioModel,
         comp:Computation,
         years:np.ndarray,
@@ -229,6 +239,18 @@ def _all_sector_echart_stats(
     return {
             sector: _annual_stats_from_sample(sample, years)
             for sector, sample in samples.items()}
+
+def _national_by_sector_ghg_stats(
+        scenario_model:NIR_ScenarioModel,
+        comp:Computation,
+        years:np.ndarray,
+        ) -> dict[IPCC_Sector|PseudoSector, dict[GHG, AnnualTimeSeriesStats]]:
+    rval = {}
+    for (sector, ghg), sgo_elem in scenario_model.sector_ghg_observations.items():
+        sample = comp.ndarray_d[sgo_elem.ktCO2e_ca]
+        rval.setdefault(sector, {})
+        rval[sector][ghg] = _annual_stats_from_sample(sample, years)
+    return rval
 
 
 def _per_sector_echart_stats(
@@ -247,9 +269,14 @@ def _per_sector_echart_stats(
                     comp=comp,
                     sector=sector,
                     ghg=ghg)
-            rval[sector][ghg] = {
-                    region: _annual_stats_from_sample(sample, years)
-                    for region, sample in samples.items()}
+            try:
+                rval[sector][ghg] = {
+                        region: _annual_stats_from_sample(sample, years)
+                        for region, sample in samples.items()}
+            except Exception as err:
+                err.add_note(f'sector {sector}')
+                err.add_note(f'ghg {ghg}')
+                raise
     return rval
 
 
@@ -341,9 +368,11 @@ def _site_model_summary_stats_no_cache(
             last_forecast_year=years[-1],
             shapes=_shapes_from_comp(base_comp),
             GHGs_for_sector=GHGs_for_sector(scenario_model),
-            all_sector_echart_ktCO2e=_all_sector_echart_stats(
+            national_by_sector_ktCO2e=_national_by_sector_stats(
                 scenario_model, base_comp, years),
-            per_sector_echart_ktCO2e=_per_sector_echart_stats(
+            national_by_sector_ghg_ktCO2e=_national_by_sector_ghg_stats(
+                scenario_model, base_comp, years),
+            regional_ktCO2e=_per_sector_echart_stats(
                 scenario_model, base_comp, years),
             prenir_2025_m04=_pre_nir_2025_m04_stats(
                 scenario_model, base_comp),
